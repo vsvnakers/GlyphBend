@@ -14,6 +14,13 @@ Download the Windows x64 ZIP from [Releases](https://github.com/vsvnakers/GlyphB
 4. Save a project with **Ctrl+S**. Projects refer to source fingerprints and do not contain font binaries. Keep original files available. Reopen with **Ctrl+O**.
 5. Check the generated TTF at several sizes and use **Ctrl+E** to export under a new name. Files go to the app browser's download location.
 
+### On the development branch
+
+- Press **Ctrl+Shift+O** to recover drafts and open recent projects. The app keeps drafts, up to ten recent project snapshots and preferences under %LOCALAPPDATA%\GlyphBend. These include sample text and font identifiers. Remove private records from the list when finished.
+- Saving a project opens a file picker where supported. If the app requests a download instead, verify the file before confirming. Keep the source and any reference font available for recovery.
+- Drop two to four fonts together to compare them, or press **Ctrl+Shift+C**. Change shortcuts and the interface theme in settings.
+- Before export, review the current text for missing glyphs, overlapping bounds and possible outline issues. This check samples curves and may miss defects. Recheck the exported font in your target application.
+
 ## Capabilities and boundaries
 
 | Area | Current implementation |

@@ -6,8 +6,10 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 const dir = path.resolve('test-results');
 await fs.mkdir(dir, { recursive: true });
+const work = await fs.mkdtemp(path.join(dir, 'ui-workspace-'));
 const app = spawn(process.env.GB_EXE || 'target/release/GlyphBend.exe', ['--serve'], {
   windowsHide: true,
+  env: { ...process.env, GLYPHBEND_DATA_DIR: work },
 });
 app.stderr.on('data', (d) => console.log(String(d).slice(0, 100)));
 let chrome;
@@ -96,8 +98,7 @@ try {
   await wait(900);
   async function ev(expression) {
     let r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    if (r.exceptionDetails)
-      throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
     return r.result.value;
   }
   async function shot(name) {
@@ -106,14 +107,13 @@ try {
   }
   async function ready() {
     for (let i = 0; i < 100; i++) {
-      if (await ev("!!document.querySelector('#paper path') && !paintTimer && !busyPreview && !queued")) return;
+      if (await ev("!!document.querySelector('#paper path') && !paintTimer && !busyPreview && !queued"))
+        return;
       await wait(40);
     }
     throw Error(
       'no rendering ' +
-        (await ev(
-          "document.getElementById('notice')?.textContent+' '+document.body.innerText.slice(-190)",
-        )),
+        (await ev("document.getElementById('notice')?.textContent+' '+document.body.innerText.slice(-190)")),
     );
   }
   console.log('UI', await ev("document.title+' '+document.body.innerText.slice(-260)"), errors);
@@ -233,13 +233,142 @@ try {
     await ready();
     const actual = await ev('project()');
     assert.equal(actual.source.id, expected.source.id);
-    for (const key of ['name', 'text', 'choice', 'dark', 'zoom'])
-      assert.equal(actual[key], expected[key]);
-    for (const [key, value] of Object.entries(expected.params))
-      assert.deepEqual(actual.params[key], value);
+    for (const key of ['name', 'text', 'choice', 'dark', 'zoom']) assert.equal(actual[key], expected[key]);
+    for (const [key, value] of Object.entries(expected.params)) assert.deepEqual(actual.params[key], value);
     assert.equal(await ev("$('dirty').hidden && !$('modal').open"), true);
     console.log(file, 'restored');
   }
+  // 模拟文件选择器取消和磁盘提交失败，校验真实的草稿接口与确认时机。
+  const saves = await ev(`(async()=>{
+    const picker=window.showSaveFilePicker, originalDownload=download;
+    const result=[];
+    try {
+      params.width=91; change();
+      const key=draftKey;
+      window.showSaveFilePicker=async()=>{throw new DOMException('取消','AbortError')};
+      await saveProject();
+      result.push(!$('dirty').hidden);
+      let fail=true;
+      window.showSaveFilePicker=async()=>({name:'sample.gbend',createWritable:async()=>({
+        write:async()=>{},close:async()=>{if(fail)throw Error('无法写入')},abort:async()=>{}
+      })});
+      await saveProject();
+      result.push(!$('dirty').hidden);
+      await new Promise(ok=>setTimeout(ok,600)); await draftQueue;
+      const doc=await workspace('read',key);
+      result.push(doc.params.width);
+      const before=sessionStorage.getItem('draft');
+      await restore({...doc,source:{id:'missing',filename:'absent.ttf',index:0}},{draft:true});
+      result.push(!!$('relink')&&$('modal').open&&sessionStorage.getItem('draft')===before);
+      $('modal').close();
+      fail=false;await saveProject();await draftQueue;
+      const {items}=await workspace('list');
+      result.push($('dirty').hidden&&!items.some(i=>i.key===key)&&items.some(i=>i.key===recentKey));
+      window.showSaveFilePicker=undefined;
+      download=()=>{};
+      params.width=97;change();await saveProject();
+      result.push(!$('dirty').hidden);
+      $('confirmDownload').click();
+      result.push($('dirty').hidden);
+    } finally {window.showSaveFilePicker=picker;download=originalDownload}
+    return result;
+  })()`);
+  assert.deepEqual(saves, [true, true, 91, true, true, true, true]);
+  await wait(100);
+  await ev("$('export').click()");
+  for (let i = 0; i < 100 && (await ev("!!$('consent')?.disabled")); i++) await wait(40);
+  const retry = await ev(`(async()=>{
+    $('consent').click(); $('outputFormat').value='family';
+    const task=$('make').onclick(); $('abort').click(); await task;
+    const stopped=$('progress').textContent.includes('已取消')&&!$('make').disabled;
+    await $('make').onclick();
+    return [stopped,$('progress').querySelectorAll('button').length,$('err')?.textContent||''];
+  })()`);
+  assert.deepEqual(retry, [true, 3, '']);
+  await ev("$('modal').close();$('preferences').click();$('night').click()");
+  await ev(
+    `document.querySelector('#bindings input').dispatchEvent(new KeyboardEvent('keydown',{key:'m',ctrlKey:true}));$('prefsDone').onclick()`,
+  );
+  assert(await ev("document.documentElement.classList.contains('night')&&prefs.keys.save==='Ctrl+M'"));
+  await ev(`(async()=>{
+    const files=await Promise.all([0,1].map(async sample=>new File([await api('raw',{sample},true)],sample+'.ttf')));
+    await acceptFiles(files);
+  })()`);
+  for (
+    let i = 0;
+    i < 100 && !(await ev("document.querySelectorAll('#comparisons svg:has(path)').length===2"));
+    i++
+  )
+    await wait(40);
+  assert.equal(await ev("document.querySelectorAll('#comparisons svg:has(path)').length"), 2);
+  await shot('comparison');
+  await ev("$('modal').close()");
+  const warning = await ev(
+    `inspectSample('AA!',{A:{bounds:[0,0,100,100],advance:50,contours:[[[0,0],[100,100],[100,0],[0,100]]]}})`,
+  );
+  for (const term of ['相碰', '自交', '缺字']) assert(warning.includes(term), warning);
+  // 用真实刷新覆盖启动时默认字体覆盖草稿、取消定位后自动保存失效的问题。
+  await ev(
+    "sessionStorage.setItem('draft', JSON.stringify({key:newKey('draft'),doc:{...project(),source:{filename:'missing.ttf',id:'missing',index:0}}}))",
+  );
+  await send('Page.reload', { ignoreCache: true });
+  await wait(600);
+  await ready();
+  assert(
+    await ev(
+      "!!$('relink')&&prefs.keys.save==='Ctrl+M'&&document.documentElement.classList.contains('night')",
+    ),
+  );
+  await ev("$('modal').close();params.width=88;change()");
+  await wait(600);
+  const recovery = await ev(
+    `(async()=>{
+    await draftQueue;
+    const {items}=await workspace('list');
+    const drafts=items.filter(item=>item.key.startsWith('draft'));
+    const docs=await Promise.all(drafts.map(item=>workspace('read',item.key)));
+    return [docs.some(d=>d.source.id==='missing'),docs.some(d=>d.params.width===88)];
+  })()`.trim(),
+  );
+  assert.deepEqual(recovery, [true, true]);
+  await ev('window.onbeforeunload=null');
+  await send('Page.reload', { ignoreCache: true });
+  await wait(700);
+  await ready();
+  assert(await ev("params.width===88&&!$('dirty').hidden"));
+  const removed = await ev(`(async()=>{
+    const oldConfirm=window.confirm;
+    try {
+      window.confirm=()=>true;
+      await recentProjects();
+      const row=[...document.querySelectorAll('.projectRow')].find(el=>el.innerText.includes(font.name));
+      await row.lastChild.onclick();
+      $('modal').close();
+      return !sessionStorage.getItem('draft') && !(await workspace('list')).items.some(i=>i.key===draftKey);
+    } finally {window.confirm=oldConfirm}
+  })()`);
+  assert(removed);
+  await ev('record(true)');
+  await send('Page.reload', { ignoreCache: true });
+  await wait(600);
+  await ready();
+  assert(await ev("!$('modal').open&&$('recent').classList.contains('hasDraft')"));
+  const reconnect = await ev(`(async()=>{
+    const request=api;
+    let count=0;
+    try {
+      api=async(route,...args)=>{
+        if(route==='fonts'&&count++===0)throw Error('模拟暂时断开');
+        return request(route,...args);
+      };
+      await connect();
+      return [count,$('retry').hidden];
+    } finally {api=request}
+  })()`);
+  assert.deepEqual(reconnect, [2, true]);
+  console.log(
+    'Save recovery / export retry / shortcuts / comparison / preflight / reload / reconnect passed',
+  );
   assert.deepEqual(errors, []);
   console.log('UI checks passed');
 } finally {

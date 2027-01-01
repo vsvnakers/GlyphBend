@@ -135,3 +135,64 @@ fn shape_matches_are_ranked() {
     let id = f.glyph_index('O').unwrap();
     assert!(glyph(&f, id, Some('O'), &s, Some(&f)).unwrap().mixed);
 }
+
+#[test]
+fn cached_preview_tracks_source_axis_edits_and_reference() {
+    let mut cache = PreviewCache::default();
+    for (data, text) in [(VARIABLE, "AgUa Ag"), (LATIN, "Ag☃ "), (CJK, "永字塑A")] {
+        let id = fingerprint(data);
+        for n in 0..5 {
+            let mut f = Face::parse(data, 0).unwrap();
+            let mut settings = Params {
+                width: 85. + n as f32,
+                weight: if n == 2 { 12. } else { 0. },
+                ..Default::default()
+            };
+            if n == 2 || n == 3 {
+                if let Some(a) = f.variation_axes().into_iter().next() {
+                    settings.axes.insert(a.tag.to_string(), a.max_value);
+                }
+            }
+            let base = Face::parse(data, 0).unwrap();
+            if n == 3 {
+                settings.mix = 35.;
+            }
+            if n == 4 {
+                let gid = f.glyph_index(text.chars().next().unwrap()).unwrap();
+                settings
+                    .edits
+                    .entry(gid.0)
+                    .or_default()
+                    .insert(0, [10., -15.]);
+            }
+            settings.apply(&mut f).unwrap();
+            let buf = cache
+                .encode((&id, 0), &f, &settings, Some(&base), text)
+                .unwrap();
+            let got: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+            assert_eq!(got, preview(&f, &settings, Some(&base), text).unwrap());
+        }
+    }
+}
+
+#[test]
+fn index_reuses_features_and_invalidates_when_file_changes() {
+    let path = std::env::temp_dir().join(format!("gb-index-{}.ttf", std::process::id()));
+    let mut cache = matching::Index::default();
+    let f = Face::parse(LATIN, 0).unwrap();
+    for data in [LATIN, CJK, VARIABLE] {
+        std::fs::write(&path, data).unwrap();
+        for text in ["Forma", "Forma", "Forma永"] {
+            let t = matching::Target::new(&f, &Params::default(), text).unwrap();
+            let meta = path.metadata().unwrap();
+            let got = cache.candidate(0, &path, &meta, &t, ("other", 0)).unwrap();
+            let face = Face::parse(data, 0).unwrap();
+            assert_eq!(got.name, face_name(&face));
+            assert_eq!(got.score, t.score(&face));
+            assert!(cache
+                .candidate(0, &path, &meta, &t, (&fingerprint(data), data.len()))
+                .is_none());
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}

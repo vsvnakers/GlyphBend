@@ -1,5 +1,6 @@
 //! 用同一组字符的几何和墨色分布寻找候选字体，不读取外部网络。
 use super::*;
+#[derive(Clone, Copy)]
 struct Features([f32; 10]);
 fn features(f: &Face, c: char, s: &Params) -> Option<Features> {
     let g = glyph(f, f.glyph_index(c)?, Some(c), s, None).ok()?;
@@ -65,12 +66,17 @@ impl Target {
         self.0.len()
     }
     pub fn score(&self, f: &Face) -> Option<(f32, String)> {
+        self.score_with(|c| features(f, c, &Params::default()))
+    }
+    fn score_with(
+        &self,
+        mut lookup: impl FnMut(char) -> Option<Features>,
+    ) -> Option<(f32, String)> {
         let mut sum = 0.;
         let mut found = 0;
         let mut missing = String::new();
-        let s = Params::default();
         for (c, base) in &self.0 {
-            if let Some(z) = features(f, *c, &s) {
+            if let Some(z) = lookup(*c) {
                 let weights = [1., 1., 1., 0.7, 0.35, 0.35, 0.4, 0.5, 0.5, 1.2];
                 for (i, &w) in weights.iter().enumerate() {
                     sum += w * (z.0[i] - base.0[i]).powi(2)
@@ -87,5 +93,71 @@ impl Target {
             (sum / found as f32).sqrt() + 0.8 * (1. - found as f32 / self.count() as f32),
             missing,
         ))
+    }
+}
+use std::{path::Path, time::SystemTime};
+struct Entry {
+    stamp: (u64, SystemTime),
+    name: String,
+    id: Option<String>,
+    values: HashMap<char, Option<Features>>,
+}
+// 每个文件只保留少量特征。字库文件变化时更新，缺字也缓存。
+#[derive(Default)]
+pub struct Index(HashMap<usize, Entry>);
+pub struct Candidate {
+    pub name: String,
+    pub score: Option<(f32, String)>,
+}
+impl Index {
+    pub fn candidate(
+        &mut self,
+        i: usize,
+        path: &Path,
+        meta: &std::fs::Metadata,
+        target: &Target,
+        source: (&str, usize),
+    ) -> Option<Candidate> {
+        let stamp = (meta.len(), meta.modified().ok()?);
+        let same_size = stamp.0 == source.1 as u64;
+        let refresh = self.0.get(&i).is_none_or(|e| {
+            e.stamp != stamp
+                || (same_size && e.id.is_none())
+                || target.0.iter().any(|(c, _)| !e.values.contains_key(c))
+        });
+        if refresh {
+            let bytes = std::fs::read(path).ok()?;
+            let f = Face::parse(&bytes, 0).ok()?;
+            let e = self.0.entry(i).or_insert_with(|| Entry {
+                stamp,
+                name: face_name(&f),
+                id: None,
+                values: HashMap::new(),
+            });
+            if e.stamp != stamp {
+                e.stamp = stamp;
+                e.name = face_name(&f);
+                e.values.clear();
+                e.id = None;
+            }
+            if same_size && e.id.is_none() {
+                e.id = Some(fingerprint(&bytes));
+            }
+            if e.values.len() + target.count() > 96 {
+                e.values.clear()
+            }
+            let s = Params::default();
+            for &(c, _) in &target.0 {
+                e.values.entry(c).or_insert_with(|| features(&f, c, &s));
+            }
+        }
+        let e = self.0.get(&i)?;
+        if e.id.as_deref() == Some(source.0) {
+            return None;
+        }
+        Some(Candidate {
+            name: e.name.clone(),
+            score: target.score_with(|c| e.values[&c]),
+        })
     }
 }

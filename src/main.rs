@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod samples;
+mod workspace;
 use anyhow::{bail, ensure, Context, Result};
 use glyphbend::*;
 use samples::FONTS;
@@ -18,12 +19,41 @@ use std::{
     time::{Duration, Instant},
 };
 use ttf_parser::Face;
-type Fonts = Vec<(String, Arc<Vec<u8>>)>;
+#[derive(Default)]
+struct Fonts {
+    entries: Vec<(String, Arc<Vec<u8>>)>,
+    pinned: Vec<String>,
+}
+impl Fonts {
+    fn insert(&mut self, id: &str, b: Vec<u8>) -> Result<()> {
+        if let Some(i) = self.entries.iter().position(|x| x.0 == id) {
+            let old = self.entries.remove(i);
+            self.entries.push(old);
+            return Ok(());
+        }
+        while self.entries.len() >= 12
+            || self.entries.iter().map(|x| x.1.len()).sum::<usize>() + b.len() > 256 * 1024 * 1024
+        {
+            let i = self
+                .entries
+                .iter()
+                .position(|x| !self.pinned.contains(&x.0))
+                .context("当前工程字体占用较大，请先解除参考字体")?;
+            self.entries.remove(i);
+        }
+        self.entries.push((id.to_owned(), Arc::new(b)));
+        Ok(())
+    }
+}
 struct App {
     prefix: String,
     host: String,
     files: Vec<PathBuf>,
     fonts: Mutex<Fonts>,
+    workspace: Mutex<workspace::Workspace>,
+    index: Mutex<matching::Index>,
+    preview: Mutex<PreviewCache>,
+    started: std::sync::atomic::AtomicBool,
     cancel: AtomicUsize,
     busy: AtomicUsize,
 }
@@ -63,7 +93,8 @@ fn load(p: &Path) -> Result<Vec<u8>> {
 }
 impl App {
     fn lookup(&self, id: &str) -> Result<Arc<Vec<u8>>> {
-        let mut fonts = self.fonts.lock().unwrap();
+        let mut cache = self.fonts.lock().unwrap();
+        let fonts = &mut cache.entries;
         let pos = fonts
             .iter()
             .position(|x| x.0 == id)
@@ -76,14 +107,7 @@ impl App {
     fn store(&self, b: Vec<u8>, index: u32) -> Result<Value> {
         let info = describe(&b, index)?;
         let id = info["id"].as_str().unwrap();
-        let mut fonts = self.fonts.lock().unwrap();
-        fonts.retain(|x| x.0 != id);
-        while fonts.len() >= 12
-            || fonts.iter().map(|x| x.1.len()).sum::<usize>() + b.len() > 256 * 1024 * 1024
-        {
-            fonts.remove(0);
-        }
-        fonts.push((id.to_string(), Arc::new(b)));
+        self.fonts.lock().unwrap().insert(id, b)?;
         Ok(info)
     }
     fn action(&self, path: &str, body: Vec<u8>) -> Result<(&'static str, Vec<u8>)> {
@@ -93,6 +117,12 @@ impl App {
                 return Ok((
                     "text/html; charset=utf-8",
                     include_bytes!(concat!(env!("OUT_DIR"), "/index.html")).to_vec(),
+                ))
+            }
+            "studio.js" => {
+                return Ok((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("../ui/studio.js").to_vec(),
                 ))
             }
             "app.js" => {
@@ -125,14 +155,34 @@ impl App {
                 return j(json!(true));
             }
             "fonts" => {
+                self.started.store(true, Ordering::Release);
                 return j(
                     json!({"sample":FONTS.iter().map(|a|a.0).collect::<Vec<_>>(),"system":self.files.iter().map(|p|p.file_name().unwrap().to_string_lossy()).collect::<Vec<_>>()}),
-                )
+                );
             }
             "import" => return j(self.store(decode(body)?, 0)?),
             _ => (),
         }
         let v: Value = serde_json::from_slice(&body)?;
+        if path == "workspace" {
+            return j(self.workspace.lock().unwrap().handle(&v)?);
+        }
+        if path == "pin" {
+            let mut cache = self.fonts.lock().unwrap();
+            let ids: Vec<_> = ["id", "refId"]
+                .iter()
+                .filter_map(|key| v[*key].as_str().map(str::to_owned))
+                .collect();
+            ensure!(
+                !ids.is_empty()
+                    && ids
+                        .iter()
+                        .all(|id| cache.entries.iter().any(|e| &e.0 == id)),
+                "来源字体已过期，请重新定位"
+            );
+            cache.pinned = ids;
+            return j(json!(true));
+        }
         if matches!(path, "sample" | "license" | "raw") {
             let a = FONTS
                 .get(v["sample"].as_u64().context("Invalid font")? as usize)
@@ -152,7 +202,8 @@ impl App {
                 .context("字体不存在")?;
             return j(self.store(load(p)?, idx)?);
         }
-        let b = self.lookup(v["id"].as_str().context("请先导入字体")?)?;
+        let id = v["id"].as_str().context("请先导入字体")?;
+        let b = self.lookup(id)?;
         if path == "face" {
             return j(describe(&b, idx)?);
         }
@@ -193,6 +244,7 @@ impl App {
                     evaluate(bytes, json!({"sample":i}))
                 }
                 if v["includeSystem"] == true {
+                    let mut index = self.index.lock().unwrap();
                     let mut budget = 1024 * 1024 * 1024u64;
                     for (i, p) in self.files.iter().enumerate().take(600) {
                         if let Ok(meta) = p.metadata() {
@@ -200,8 +252,13 @@ impl App {
                                 continue;
                             }
                             budget -= meta.len();
-                            if let Ok(data) = fs::read(p) {
-                                evaluate(&data, json!({"file":i}))
+                            if let Some(entry) =
+                                index.candidate(i, p, &meta, &target, (id, b.len()))
+                            {
+                                scanned += 1;
+                                if let Some((score, missing)) = entry.score {
+                                    hits.push((score,json!({"key":{"file":i},"name":entry.name,"missing":missing})))
+                                }
                             }
                         }
                     }
@@ -235,7 +292,16 @@ impl App {
             "preview" => {
                 let text = v["text"].as_str().context("文本不能为空")?;
                 ensure!(text.len() < 16384, "文本过长");
-                j(preview(&f, &settings, reference.as_ref(), text)?)
+                Ok((
+                    "application/json",
+                    self.preview.lock().unwrap().encode(
+                        (id, idx),
+                        &f,
+                        &settings,
+                        reference.as_ref(),
+                        text,
+                    )?,
+                ))
             }
             "export" => {
                 let start = self.cancel.load(Ordering::Relaxed);
@@ -278,7 +344,11 @@ impl App {
                     || method == "GET"
                         && matches!(
                             path,
-                            "" | "app.js" | "style.css" | "glyphbend.svg" | "glyphbend.ico"
+                            "" | "app.js"
+                                | "studio.js"
+                                | "style.css"
+                                | "glyphbend.svg"
+                                | "glyphbend.ico"
                         ),
                 "请求无效"
             );
@@ -332,14 +402,22 @@ impl App {
         Ok(())
     }
 }
-fn launch(url: &str) -> Result<()> {
-    let profile = env::temp_dir().join("GlyphBend-Web");
-    for key in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
-        if let Some(root) = env::var_os(key) {
-            for browser in [
-                "Microsoft/Edge/Application/msedge.exe",
-                "Google/Chrome/Application/chrome.exe",
-            ] {
+fn launch(url: &str, fallback: bool) -> Result<()> {
+    let profile = env::temp_dir().join(if fallback {
+        "GlyphBend-Recovery"
+    } else {
+        "GlyphBend-Web"
+    });
+    let mut browsers = [
+        "Microsoft/Edge/Application/msedge.exe",
+        "Google/Chrome/Application/chrome.exe",
+    ];
+    if fallback {
+        browsers.reverse()
+    }
+    for browser in browsers {
+        for key in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+            if let Some(root) = env::var_os(key) {
                 let path = PathBuf::from(&root).join(browser);
                 if path.is_file() {
                     Command::new(path)
@@ -369,6 +447,10 @@ fn serve(open: bool) -> Result<()> {
         host: server.local_addr()?.to_string(),
         files: system(),
         fonts: Mutex::default(),
+        index: Mutex::default(),
+        preview: Mutex::default(),
+        workspace: Mutex::new(workspace::Workspace::open()),
+        started: false.into(),
         cancel: AtomicUsize::new(0),
         busy: AtomicUsize::new(0),
     });
@@ -376,7 +458,16 @@ fn serve(open: bool) -> Result<()> {
     println!("{}", url);
     std::io::stdout().flush()?;
     if open {
-        launch(&url)?
+        let state = app.clone();
+        thread::spawn(move || {
+            if launch(&url, false).is_ok() {
+                thread::sleep(Duration::from_secs(12));
+            }
+            // 初始页面连字体清单都没有请求时才进行一次兜底启动。
+            if !state.started.load(Ordering::Acquire) {
+                let _ = launch(&url, true);
+            }
+        });
     }
     // 用阻塞接收替代轮询，退出时由计时线程唤醒监听。
     let last = Arc::new(Mutex::new(Instant::now()));
@@ -499,5 +590,24 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("{e:#}");
         std::process::exit(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn protect_source_and_reference_under_cache_pressure() {
+        let mut cache = Fonts::default();
+        cache.insert("source", vec![1]).unwrap();
+        cache.insert("ref", vec![2]).unwrap();
+        cache.pinned = vec!["source".into(), "ref".into()];
+        for i in 0..40 {
+            cache.insert(&i.to_string(), vec![0]).unwrap();
+        }
+        assert_eq!(cache.entries.len(), 12);
+        for id in &cache.pinned {
+            assert!(cache.entries.iter().any(|x| &x.0 == id));
+        }
     }
 }

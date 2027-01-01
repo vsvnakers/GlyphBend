@@ -20,10 +20,12 @@
         >
       </div>
       <div class="toolbar">
+        <button id="preferences" title="外观与快捷键" aria-label="外观与快捷键" data-i="settings"></button>
         <button id="help" data-i="help" title="快速上手与快捷键"></button
         ><button id="undo" title="撤销 Ctrl+Z" data-i="undo"></button
         ><button id="redo" title="重做 Ctrl+Y" data-i="redo"></button><span class="divider"></span
-        ><button id="open" data-i="folder">打开</button><button id="save" data-i="save">保存</button
+        ><button id="recent" title="最近工程" aria-label="最近工程" data-i="clock"></button>
+        <button id="open" data-i="folder">打开</button><button id="save" data-i="save">保存</button
         ><button class="primary" id="export" data-i="export">导出字体</button>
       </div>
     </header>
@@ -56,6 +58,7 @@
             ><button data-i="blend">风格融合</button>
           </div>
           <div class="tools">
+            <button id="sideBySide" data-i="columns" title="多字体对比" aria-label="多字体对比"></button>
             <button id="compare" title="原稿对照" data-i="compare"></button
             ><button id="grid" title="显示辅助线" class="active" data-i="grid"></button
             ><button id="theme" title="切换画布明暗" data-i="moon"></button>
@@ -146,10 +149,10 @@ Forma</textarea
       </aside>
     </main>
     <footer>
-      <span id="state">启动中…</span><span id="warning"></span><span id="history"></span
+      <span id="state">启动中…</span><button id="retry" hidden>重试连接</button><span id="warning"></span><span id="history"></span
       ><span class="version">GlyphBend　/　{{VERSION}}</span>
     </footer>
-    <input type="file" id="files" accept=".ttf,.otf,.ttc,.woff,.woff2,.gbend,.json" hidden />
+    <input type="file" id="files" multiple accept=".ttf,.otf,.ttc,.woff,.woff2,.gbend,.json" hidden />
     <dialog id="modal">
       <div class="row">
         <h2 id="modalTitle"></h2>
@@ -159,5 +162,6 @@ Forma</textarea
     </dialog>
     <div id="notice" role="status" hidden></div>
     <script src="app.js"></script>
+    <script src="studio.js"></script>
   </body>
 </html>

@@ -276,9 +276,18 @@ pub fn glyph(
     s: &Params,
     reference: Option<&Face>,
 ) -> Result<Glyph> {
+    transform(f, g, ch, s, reference, outlines(f, g)?)
+}
+fn transform(
+    f: &Face,
+    g: GlyphId,
+    ch: Option<char>,
+    s: &Params,
+    reference: Option<&Face>,
+    mut cs: Paths,
+) -> Result<Glyph> {
     let em = f.units_per_em() as f32;
     let u = em / 1000.;
-    let mut cs = outlines(f, g)?;
     let mut adv = f.glyph_hor_advance(g).unwrap_or(0) as f32;
     let mut mixed = false;
     if let (Some(r), Some(c)) = (reference, ch) {
@@ -308,26 +317,31 @@ pub fn glyph(
     let sx = s.width * w / 10000.;
     let sy = s.height * h / 10000.;
     let sl = s.slant.to_radians().tan();
-    let sign = cs
-        .iter()
-        .map(|p| area(p))
-        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
-        .unwrap_or(0.)
-        .signum();
+    let stroke = s.weight != 0. || s.contrast != 0.;
+    let sign = if stroke {
+        cs.iter()
+            .map(|p| area(p))
+            .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+            .unwrap_or(0.)
+            .signum()
+    } else {
+        0.
+    };
+    let edits = s.edits.get(&g.0);
     let mut index = 0;
     let mut bounds = [i16::MAX, i16::MAX, i16::MIN, i16::MIN];
     for path in &mut cs {
-        let orig = path.clone();
+        let orig = if stroke { path.clone() } else { Vec::new() };
         let n = orig.len();
         for (i, pt) in path.iter_mut().enumerate() {
             let mut x = pt[0];
             let mut y = pt[1];
-            if let Some([a, b]) = s.edits.get(&g.0).and_then(|m| m.get(&index)) {
+            if let Some([a, b]) = edits.and_then(|m| m.get(&index)) {
                 x += a;
                 y += b
             }
             index += 1;
-            if s.weight != 0. || s.contrast != 0. {
+            if stroke {
                 let normal = |a: Point, b: Point| {
                     let x = b[0] - a[0];
                     let y = b[1] - a[1];
@@ -420,5 +434,62 @@ pub fn preview(f: &Face, s: &Params, reference: Option<&Face>, text: &str) -> Re
         out.insert(c.to_string(), val);
     }
     Ok(Value::Object(out))
+}
+// 仅缓存基础轮廓。切换字体、集合面或可变轴时失效。
+#[derive(Default)]
+pub struct PreviewCache {
+    key: Option<(String, u32, BTreeMap<String, f32>)>,
+    data: HashMap<u16, Paths>,
+    points: usize,
+}
+impl PreviewCache {
+    pub fn encode(
+        &mut self,
+        source: (&str, u32),
+        f: &Face,
+        s: &Params,
+        reference: Option<&Face>,
+        text: &str,
+    ) -> Result<Vec<u8>> {
+        let key = (source.0.to_owned(), source.1, s.axes.clone());
+        if self.key.as_ref() != Some(&key) {
+            self.key = Some(key);
+            self.data.clear();
+            self.points = 0;
+        }
+        let mut out = BTreeMap::new();
+        let mut total = 0;
+        for c in text.chars() {
+            if out.contains_key(&c) {
+                continue;
+            }
+            ensure!(out.len() < 512, "单次最多预览 512 个不同字符");
+            let glyph = if let Some(g) = f.glyph_index(c) {
+                let cs = if let Some(paths) = self.data.get(&g.0) {
+                    paths.clone()
+                } else {
+                    let paths = outlines(f, g)?;
+                    let n = paths.iter().map(Vec::len).sum::<usize>();
+                    if n < 32768 {
+                        if self.points + n > 65536 || self.data.len() >= 1024 {
+                            self.data.clear();
+                            self.points = 0;
+                        }
+                        self.points += n;
+                        self.data.insert(g.0, paths.clone());
+                    }
+                    paths
+                };
+                let gl = transform(f, g, Some(c), s, reference, cs)?;
+                total += gl.contours.iter().map(Vec::len).sum::<usize>();
+                ensure!(total < 500000, "预览过于复杂");
+                Some(gl)
+            } else {
+                None
+            };
+            out.insert(c, glyph);
+        }
+        Ok(serde_json::to_vec(&out)?)
+    }
 }
 mod variation;
