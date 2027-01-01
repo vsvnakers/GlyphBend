@@ -1,26 +1,73 @@
 # GlyphBend
 
-GlyphBend (字塑) is a planned offline font editor for fine-tuning existing typefaces. The goal is to let you adjust a design, compare it with the original in real text, and export an installable font.
+**An offline type editor for Windows.** Start with an open font, adjust its proportions, edit individual outlines, compare styles, and export a font you can use outside the editor.
 
-**Status** — Planning. This repository contains project documentation only. There is no runnable build yet.
+![GlyphBend editor](docs/editor.png)
 
-## First milestone
+## Try it
 
-The first prototype will focus on one complete editing workflow.
+Build the Windows executable, then double-click **GlyphBend.exe**. The editor uses a dedicated Edge or Chrome app window. The Rust process listens on a random loopback port and exits after several minutes without a client. Font processing stays on the machine.
 
-1. Open a local TrueType font and inspect its glyphs and metrics.
-2. Adjust width and slant while comparing the original and edited text side by side.
-3. Save the settings in a `.gbend` project and reopen it to reproduce the preview.
-4. Export a new TTF file, reopen it, and compare its outlines and spacing with the preview. Keep the source font untouched.
+1. Drag [InkMotion.gbend](examples/InkMotion.gbend) into the editor for a Chinese display face. Try [Editorial.gbend](examples/Editorial.gbend) for a variable serif or [MonoGrid.gbend](examples/MonoGrid.gbend) for code.
+2. Type into the field below the canvas. Drag a slider or enter a number. Double-click a parameter row to reset it. Press **C** to compare, **G** for guides, and **Ctrl+0** to fit.
+3. Double-click a glyph card to edit its outline. Turn corner rounding off before moving points. Use the mouse wheel to zoom and drag the canvas to pan.
+4. Save a project with **Ctrl+S**. Projects refer to source fingerprints and do not contain font binaries. Keep original files available. Reopen with **Ctrl+O**.
+5. Check the generated TTF at several sizes and use **Ctrl+E** to export under a new name. Files go to the app browser's download location.
 
-Use a font whose license permits the intended edits and distribution.
+## Capabilities and boundaries
 
-## Design direction
+| Area | Current implementation |
+| --- | --- |
+| Input | TTF, OTF, TTC face selection, WOFF and optional WOFF2. Existing variation axes can be instantiated. |
+| Editing | Width, height, slant, tracking, geometric weight, contrast, rounding, center and flare adjustments. Per-script transforms, glyph overrides, quadratic points, handles and manual kerning pairs. |
+| Reference | Search included and installed fonts by shared glyph features. Fit proportions, or interpolate compatible outlines at your own discretion. Review each result before use. |
+| Output | Static TTF, CFF OTF, WOFF, optional WOFF2, a new single-axis variable TTF, three separate static weight variants, SVG outlines, presets and projects. |
+| Assistance | Local keyword rules and image density estimates. No generative model or cloud service is included. |
 
-A reusable Rust core will handle font data and geometry. The desktop editor will provide interactive controls and GPU-accelerated previews. The core editing workflow should work offline without AI services.
+This is a development build for **horizontal display type**. The writer preserves glyph order and the character map, expands components, reconstructs horizontal metrics and drops hint programs, original variation data, advanced layout and vertical tables. Cubic outlines go through a quadratic approximation. The editor's outline view does not perform complex shaping. Color fonts and bitmap-only designs have limited or no support. Check language coverage, collisions, licensing, naming and application compatibility before distribution.
 
-Longer-term goals include variable font controls, script-specific adjustments, and style blending for compatible glyphs. Format and script support will be documented as each workflow is tested.
+The [nine bundled font families](samples/README.md) include their upstream OFL notices. Installed or imported fonts retain their own licensing conditions. Access to a local font does not establish permission to modify or redistribute it.
 
-## Development
+## Build
 
-`main` holds stable snapshots. Work in progress lives on `dev`. The [development guide](AGENTS.md) is written in Chinese.
+Use a current Rust toolchain for Windows x64 with MSVC and a Windows SDK. The tested toolchain was Rust 1.96.0. Edge or Chrome renders the interface.
+
+```powershell
+cargo build --release --locked
+.\target\release\GlyphBend.exe
+```
+
+The core formats are native. WOFF2 additionally uses Python 3, FontTools and Brotli. The bridge also recognizes the Brotli libraries in a standard Git for Windows installation. Use a Python environment available to the application. To include FontTools in a local build, run the following before compiling.
+
+```powershell
+python -m pip install fonttools==4.62.1 brotli
+python tools/build_bridge.py
+cargo build --release --locked
+```
+
+## Command line
+
+```powershell
+$gb = ".\target\release\GlyphBend.exe"
+& $gb inspect samples/zcoolkuaile/sample.ttf
+& $gb preview samples/zcoolkuaile/sample.ttf examples/InkMotion.gbend "字塑"
+& $gb export samples/zcoolkuaile/sample.ttf examples/InkMotion.gbend InkMotion.ttf
+& $gb --serve
+```
+
+For a blended project, append the reference file after the output path. Choose a new target with a .ttf, .vf.ttf, .otf, .woff or .woff2 extension. Existing files are never overwritten by the CLI. In PowerShell, pipe console output to `Out-Host` if the GUI executable returns control before printing. The `--serve` mode prints a local URL without opening a window.
+
+## Verification
+
+```powershell
+cargo fmt --check
+cargo clippy --release --all-targets -- -D warnings
+cargo test --release --locked
+python tests/roundtrip.py
+python tests/latency.py
+node tests/ui.mjs
+```
+
+The format suite requires FontTools and the WOFF2 bridge. The UI test uses Node 24 and an isolated headless Edge process. Set `GB_CHROME` to override the browser executable.
+
+Development takes place on `dev`. Commits are written in English. See the [Chinese development notes](docs/implementation.zh-CN.md) and [roadmap](docs/development-plan.zh-CN.md) for measurements and remaining work.
