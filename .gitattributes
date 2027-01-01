@@ -2,4 +2,5 @@
 *.ttf binary
 *.woff binary
 *.png binary
+*.ico binary
 *.gbend text eol=lf

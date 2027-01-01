@@ -1,4 +1,4 @@
-# GlyphBend
+# <img src="assets/glyphbend.svg" width="48" height="48" align="absmiddle" alt=""> GlyphBend
 
 **An offline type editor for Windows.** Start with an open font, adjust its proportions, edit individual outlines, compare styles, and export a font you can use outside the editor.
 

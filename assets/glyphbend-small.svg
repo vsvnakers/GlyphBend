@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <title>GlyphBend</title>
+  <rect width="32" height="32" rx="6" fill="#fff"/>
+  <path fill="#000" fill-rule="evenodd" d="
+    M5 12 11 4 15 10 21 1 26 9V13L17 18V20L20 18H25V23L16 28
+    C20 28 26 24 27.5 28Q28.5 31 26 31Q24 31 25 28
+    C22 27 16 33 12 29L5 24Z
+    M8.5 10H13L11 7Z M18.5 8H23.5L21 4.5Z
+    M9 11 15 12.5 25 9 16 14.5V17A1.6 1.6 0 1 1 14 17V14.5Z
+    M12 14 8 16V22L15 27 22 23V20L15.5 24 11 21V18L12 17Z"/>
+</svg>

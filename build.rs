@@ -1,4 +1,51 @@
+use std::path::PathBuf;
+use std::process::Command;
+
+// 普通 PowerShell 可能没有加载 VS 开发环境，优先使用指定的资源编译器。
+fn resource_compiler() -> PathBuf {
+    if let Some(rc) = std::env::var_os("RC") {
+        return rc.into();
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        if let Some(rc) = std::env::split_paths(&paths)
+            .map(|dir| dir.join("rc.exe"))
+            .find(|path| path.is_file())
+        {
+            return rc;
+        }
+    }
+    let root = std::env::var_os("WindowsSdkDir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("ProgramFiles(x86)").expect("Windows SDK not found"))
+                .join("Windows Kits/10")
+        });
+    std::fs::read_dir(root.join("bin"))
+        .expect("Windows SDK not found. Set RC to the path of rc.exe")
+        .flatten()
+        .map(|v| v.path().join("x64/rc.exe"))
+        .filter(|p| p.is_file())
+        .max()
+        .expect("Set RC to the path of rc.exe")
+}
+
 fn main() {
+    if std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
+        println!("cargo:rerun-if-env-changed=RC");
+        println!("cargo:rerun-if-env-changed=WindowsSdkDir");
+        println!("cargo:rerun-if-changed=assets/glyphbend.ico");
+        println!("cargo:rerun-if-changed=assets/glyphbend.rc");
+        let res = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("glyphbend.res");
+        let status = Command::new(resource_compiler())
+            .args(["/nologo", "/fo"])
+            .arg(&res)
+            .arg("assets/glyphbend.rc")
+            .status()
+            .expect("Cannot launch rc.exe");
+        assert!(status.success(), "Cannot compile the GlyphBend icon");
+        println!("cargo:rustc-link-arg-bin=GlyphBend={}", res.display());
+    }
+
     println!("cargo:rerun-if-changed=target/codec.pyz");
     println!("cargo:rerun-if-changed=tools/bridge.py");
     let dest = std::path::Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("codec.pyz");

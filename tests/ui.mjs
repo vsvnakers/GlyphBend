@@ -120,6 +120,13 @@ try {
   for (let i = 0; i < 10 && !(await ev("document.title.includes('GlyphBend')")); i++) await wait(300);
   if (!(await ev("document.title.includes('GlyphBend')"))) throw Error('Edge first load failed');
   await ready();
+  await ev("document.querySelector('.brand img').decode()");
+  for (const asset of ['glyphbend.svg', 'glyphbend.ico']) {
+    const res = await fetch(new URL(asset, url));
+    assert.equal(res.status, 200);
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), await fs.readFile('assets/' + asset));
+  }
+  assert.equal(await ev("document.querySelector('link[rel=icon]').getAttribute('href')"), 'glyphbend.ico');
   await shot('editor');
   await ev(
     "$('controlsList').querySelector('input[type=range]').value=83;let sld=$('controlsList').querySelector('input[type=range]');sld.oninput();sld.onchange()",

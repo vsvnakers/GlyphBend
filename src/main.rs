@@ -107,6 +107,18 @@ impl App {
                     include_bytes!("../ui/style.css").to_vec(),
                 ))
             }
+            "glyphbend.svg" => {
+                return Ok((
+                    "image/svg+xml",
+                    include_bytes!("../assets/glyphbend.svg").to_vec(),
+                ))
+            }
+            "glyphbend.ico" => {
+                return Ok((
+                    "image/x-icon",
+                    include_bytes!("../assets/glyphbend.ico").to_vec(),
+                ))
+            }
             "ping" => return j(json!(true)),
             "cancel" => {
                 self.cancel.fetch_add(1, Ordering::Relaxed);
@@ -262,7 +274,12 @@ impl App {
                 .strip_prefix(&self.prefix)
                 .context("会话无效")?;
             ensure!(
-                method == "POST" || method == "GET" && matches!(path, "" | "app.js" | "style.css"),
+                method == "POST"
+                    || method == "GET"
+                        && matches!(
+                            path,
+                            "" | "app.js" | "style.css" | "glyphbend.svg" | "glyphbend.ico"
+                        ),
                 "请求无效"
             );
             let mut len = 0;

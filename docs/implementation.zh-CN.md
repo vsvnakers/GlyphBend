@@ -25,6 +25,8 @@
 
 ## 工程实现
 
+编辑器页眉和 README 共用 [GlyphBend 标志](../assets/glyphbend.svg)。双峰之间的折线兼作笔缝，几何 G 的底边延伸为墨滴。Windows 程序和浏览器标签共用 `assets/glyphbend.ico`。重新生成 ICO 时，16、20 像素用 `glyphbend-mini.svg`，24、32 像素用 `glyphbend-small.svg`，40、48、64、96、128、256 像素用主标志。每档保留透明圆角，按 32 位 PNG 封装。Windows x64 MSVC 构建通过 SDK 的 `rc.exe` 嵌入图标，自定义安装路径可设置 `RC` 环境变量指向该程序。
+
 | 模块 | 责任 |
 | --- | --- |
 | `src/lib.rs` | 字体身份、可变轴、二次路径、几何参数、可编辑节点、局部覆盖和 SVG |
