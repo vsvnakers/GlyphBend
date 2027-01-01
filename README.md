@@ -6,7 +6,7 @@
 
 ## Try it
 
-Download the Windows x64 ZIP from [Releases](https://github.com/vsvnakers/GlyphBend/releases), extract it, and double-click **GlyphBend.exe**. You can also [build from source](#build). The editor uses a dedicated Edge or Chrome app window. The Rust process listens on a random loopback port and exits after several minutes without a client. Font processing stays on the machine.
+Download the Windows x64 ZIP from [Releases](https://github.com/vsvnakers/GlyphBend/releases), extract it, and double-click **GlyphBend.exe**. You can also [build from source](#build). By default, the editor uses a dedicated Edge or Chrome app window. The Rust process listens on a random loopback port and exits after several minutes without a client. Font processing stays on the machine.
 
 1. Drag [InkMotion.gbend](examples/InkMotion.gbend) into the editor for a Chinese display face. Try [Editorial.gbend](examples/Editorial.gbend) for a variable serif or [MonoGrid.gbend](examples/MonoGrid.gbend) for code.
 2. Type into the field below the canvas. Drag a slider or enter a number. Double-click a parameter row to reset it. Press **C** to compare, **G** for guides, and **Ctrl+0** to fit.
@@ -14,7 +14,7 @@ Download the Windows x64 ZIP from [Releases](https://github.com/vsvnakers/GlyphB
 4. Save a project with **Ctrl+S**. Projects refer to source fingerprints and do not contain font binaries. Keep original files available. Reopen with **Ctrl+O**.
 5. Check the generated TTF at several sizes and use **Ctrl+E** to export under a new name. Files go to the app browser's download location.
 
-### On the development branch
+### New in v0.1.2
 
 - Select a reference from the local results, then use the matching command in the blend panel. Compare the current design, proposed geometry and reference at the same scale. The reported change measures geometric error over the sampled glyphs. Inspect fine details before applying. Undo restores the previous parameters.
 - Use the star beside the font library to group and tag favorites. Use the canvas warning button to highlight possible issues. Proof the generated TTF at several sizes or in web, poster, phone and code layouts.
