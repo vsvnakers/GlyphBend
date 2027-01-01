@@ -11,7 +11,11 @@ LIMIT = 96 * 1024 * 1024
 def brotli_module():
     try:
         import brotli
-        return brotli
+        # 保持两条路径一致，避免 Python 默认的最高压缩级别阻塞交互导出。
+        def compress(data, mode=0, **kw):
+            return brotli.compress(data, mode=mode, quality=4, **kw)
+        return SimpleNamespace(compress=compress, decompress=brotli.decompress,
+                               MODE_FONT=brotli.MODE_FONT, MODE_TEXT=brotli.MODE_TEXT)
     except ImportError:
         pass
     base = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/mingw64/bin"
@@ -25,7 +29,7 @@ def brotli_module():
         length = size(LIMIT if mode is None else min(LIMIT, len(data) * 2 + 4096))
         out = ctypes.create_string_buffer(length.value)
         args = len(data), data, ctypes.byref(length), out
-        result = dec(*args) if mode is None else enc(5, 22, mode, *args)
+        result = dec(*args) if mode is None else enc(4, 22, mode, *args)
         if result != 1:
             raise ValueError("Brotli conversion failed or exceeded limit")
         return out[:length.value]
@@ -51,7 +55,7 @@ def convert(mode, data):
     if len(out)>LIMIT:
         raise ValueError("Output too large")
     check = TTFont(io.BytesIO(out))
-    if len(check.getGlyphOrder()) != len(font.getGlyphOrder()):
+    if check["maxp"].numGlyphs != font["maxp"].numGlyphs:
         raise ValueError("Glyph count mismatch")
     return out
 

@@ -3,21 +3,21 @@ use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use std::io::{Read, Write};
 use std::path::Path;
 type Tables = BTreeMap<[u8; 4], Vec<u8>>;
-fn u(b: &[u8], i: usize) -> Result<u16> {
+pub(crate) fn u(b: &[u8], i: usize) -> Result<u16> {
     Ok(u16::from_be_bytes(
         b.get(i..i + 2).context("表截断")?.try_into()?,
     ))
 }
-fn d(b: &[u8], i: usize) -> Result<usize> {
+pub(crate) fn d(b: &[u8], i: usize) -> Result<usize> {
     Ok(u32::from_be_bytes(b.get(i..i + 4).context("表截断")?.try_into()?) as usize)
 }
-fn p(v: &mut [u8], i: usize, a: i32) {
+pub(crate) fn p(v: &mut [u8], i: usize, a: i32) {
     v[i..i + 2].copy_from_slice(&(a as u16).to_be_bytes())
 }
-fn q(v: &mut [u8], i: usize, a: usize) {
+pub(crate) fn q(v: &mut [u8], i: usize, a: usize) {
     v[i..i + 4].copy_from_slice(&(a as u32).to_be_bytes())
 }
-fn w(v: &mut Vec<u8>, a: i32) {
+pub(crate) fn w(v: &mut Vec<u8>, a: i32) {
     v.extend((a as u16).to_be_bytes())
 }
 fn l(v: &mut Vec<u8>, a: usize) {
@@ -60,6 +60,14 @@ fn pack(t: &Tables, version: usize, web: bool) -> Result<Vec<u8>> {
     let n = t.len();
     ensure!((1..=256).contains(&n), "表数量不支持");
     let mut out = vec![0; if web { 44 + 20 * n } else { 12 + 16 * n }];
+    if !web {
+        let size = t
+            .values()
+            .map(|v| v.len().next_multiple_of(4))
+            .sum::<usize>();
+        ensure!(size + out.len() <= LIMIT, "字体数据过大");
+        out.reserve_exact(size);
+    }
     let mut head = None;
     if web {
         out[..4].copy_from_slice(b"wOFF");
@@ -160,16 +168,22 @@ fn ps_name(name: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric())
         .take(42)
         .collect();
-    if !ps.chars().any(|c| c.is_ascii_alphabetic()) || !name.is_ascii() {
+    if name.len() > 42 || !ps.chars().any(|c| c.is_ascii_alphabetic()) || !name.is_ascii() {
         ps = format!("GlyphBend-{}", &fingerprint(name.as_bytes())[..8])
     }
     ps
 }
-fn names(f: &Face, name: &str, variable: bool) -> Result<Vec<u8>> {
+fn names(f: &Face, family: &str, style: &str, name: &str, variable: bool) -> Result<Vec<u8>> {
     let ps = ps_name(name);
+    let legacy = if style == "Light" { name } else { family };
     let mut fields = vec![
-        (1, name.into()),
-        (2, "Regular".to_string()),
+        (1, legacy.into()),
+        (
+            2,
+            if style == "Bold" { "Bold" } else { "Regular" }.to_string(),
+        ),
+        (16, family.into()),
+        (17, style.into()),
         (3, format!("GlyphBend;1.0;{}", ps)),
         (4, name.into()),
         (5, "Version 1.000".into()),
@@ -229,15 +243,31 @@ fn encode_glyph(out: &mut Vec<u8>, gl: &Glyph) -> Result<(usize, usize)> {
         w(out, m as i32 - 1)
     }
     w(out, 0);
-    for pt in gl.contours.iter().flatten() {
-        out.push((pt[2] == 0.) as u8)
-    }
+    // TrueType 短差分与重复坐标标志，保持轮廓点及顺序完全不变。
+    let start = out.len();
+    out.resize(start + m, 0);
     for axis in 0..2 {
         let mut last = 0;
-        for pt in gl.contours.iter().flatten() {
+        let short = 2 << axis;
+        let positive = 16 << axis;
+        for (i, pt) in gl.contours.iter().flatten().enumerate() {
             let v = pt[axis] as i32;
-            ensure!(i16::try_from(v - last).is_ok(), "轮廓差分越界");
-            w(out, v - last);
+            let delta = v - last;
+            let flag = &mut out[start + i];
+            if axis == 0 {
+                *flag = u8::from(pt[2] == 0.);
+            }
+            match delta {
+                0 => *flag |= positive,
+                -255..=255 => {
+                    *flag |= short | if delta > 0 { positive } else { 0 };
+                    out.push(delta.unsigned_abs() as u8);
+                }
+                _ => {
+                    ensure!(i16::try_from(delta).is_ok(), "轮廓差分越界");
+                    w(out, delta);
+                }
+            }
             last = v;
         }
     }
@@ -324,13 +354,34 @@ pub fn export(
         matches!(format, "ttf" | "woff" | "woff2" | "otf" | "variable"),
         "不支持此导出格式"
     );
+    export_job(f, s, r, name, format, "", |_| cancel())
+}
+pub fn export_job(
+    f: &Face,
+    s: &Params,
+    r: Option<&Face>,
+    family: &str,
+    format: &str,
+    style: &str,
+    progress: impl Fn(usize) -> bool,
+) -> Result<Vec<u8>> {
+    ensure!(
+        matches!(style, "" | "Regular" | "Bold" | "Light"),
+        "未知字重"
+    );
+    let full = if style.is_empty() {
+        family.to_string()
+    } else {
+        format!("{family} {style}")
+    };
+    let name = full.as_str();
     let variable = format == "variable";
     let otf = format == "otf";
     let mut programs = Vec::new();
     let mut cff_size = 0;
     let web = format == "woff";
     ensure!(
-        !name.trim().is_empty()
+        !family.trim().is_empty()
             && name.chars().count() <= 60
             && !name.chars().any(char::is_control),
         "请设置新字体名称，最多 60 个字符"
@@ -340,7 +391,8 @@ pub fn export(
             .into_iter()
             .filter(|n| [1, 4, 6, 16].contains(&n.name_id))
             .filter_map(|n| n.to_string())
-            .any(|s| s.to_lowercase() == name.trim().to_lowercase()),
+            .any(|s| s.to_lowercase() == name.trim().to_lowercase()
+                || s.to_lowercase() == family.trim().to_lowercase()),
         "请为作品另起新名称"
     );
     for tag in [b"COLR", b"SVG ", b"sbix", b"CBDT"] {
@@ -353,9 +405,13 @@ pub fn export(
     ensure!(head.len() >= 54 && hhea.len() >= 36, "度量表不完整");
     let n = f.number_of_glyphs();
     ensure!(n > 0, "空字体");
-    let mut hmtx = vec![];
-    let mut loca = vec![];
-    let mut glyf = vec![];
+    let mut hmtx = Vec::with_capacity(n as usize * 4);
+    let mut loca = Vec::with_capacity((n as usize + 1) * 4);
+    let mut glyf = Vec::with_capacity(if otf {
+        0
+    } else {
+        table(f, b"glyf").map_or(n as usize * 96, |t| t.len().min(16 * 1024 * 1024))
+    });
     let mut max_points = 0;
     let mut max_contours = 0;
     let mut max_advance = 0;
@@ -368,51 +424,56 @@ pub fn export(
         vec![None; n as usize]
     };
     let mut variation = crate::variation::Width::new();
-    for i in 0..n {
-        if i % 128 == 0 && cancel() {
-            bail!("已取消导出")
-        }
-        let gl = glyph(f, GlyphId(i), mapping[i as usize], s, r)?;
-        l(&mut loca, glyf.len());
-        let (m, k) = if otf {
-            let bytes = crate::cff::encode(&gl)?;
-            cff_size += bytes.len();
-            ensure!(cff_size < LIMIT, "CFF 数据过大");
-            programs.push(bytes);
-            (gl.contours.iter().map(Vec::len).sum(), gl.contours.len())
-        } else {
-            encode_glyph(&mut glyf, &gl)?
-        };
-        ensure!(glyf.len() <= LIMIT, "导出文件过大");
-        if variable {
-            variation.append(&gl)?;
-        }
-        max_points = max_points.max(m);
-        max_contours = max_contours.max(k);
-        let [xmin, ymin, xmax, ymax] = gl.bounds.map(i32::from);
-        let a = gl.advance;
-        w(&mut hmtx, a);
-        w(&mut hmtx, xmin);
-        total += a as i64;
-        max_advance = max_advance.max(a);
-        if k > 0 {
-            ext = [
-                ext[0].min(xmin),
-                ext[1].min(ymin),
-                ext[2].max(xmax),
-                ext[3].max(ymax),
-            ];
-            metrics = [
-                metrics[0].min(xmin),
-                metrics[1].min(a - xmax),
-                metrics[2].max(xmax),
-            ]
-        }
-    }
+    ordered_glyphs(
+        n,
+        |i| glyph(f, GlyphId(i), mapping[i as usize], s, r),
+        |i, gl| {
+            if i % 64 == 0 && progress(i as usize * 94 / n as usize) {
+                bail!("已取消导出")
+            }
+            l(&mut loca, glyf.len());
+            let (m, k) = if otf {
+                let bytes = crate::cff::encode(&gl)?;
+                cff_size += bytes.len();
+                ensure!(cff_size < LIMIT, "CFF 数据过大");
+                programs.push(bytes);
+                (gl.contours.iter().map(Vec::len).sum(), gl.contours.len())
+            } else {
+                encode_glyph(&mut glyf, &gl)?
+            };
+            ensure!(glyf.len() <= LIMIT, "导出文件过大");
+            if variable {
+                variation.append(&gl)?;
+            }
+            max_points = max_points.max(m);
+            max_contours = max_contours.max(k);
+            let [xmin, ymin, xmax, ymax] = gl.bounds.map(i32::from);
+            let a = gl.advance;
+            w(&mut hmtx, a);
+            w(&mut hmtx, xmin);
+            total += a as i64;
+            max_advance = max_advance.max(a);
+            if k > 0 {
+                ext = [
+                    ext[0].min(xmin),
+                    ext[1].min(ymin),
+                    ext[2].max(xmax),
+                    ext[3].max(ymax),
+                ];
+                metrics = [
+                    metrics[0].min(xmin),
+                    metrics[1].min(a - xmax),
+                    metrics[2].max(xmax),
+                ]
+            }
+            Ok(())
+        },
+    )?;
+    ensure!(!progress(94), "已取消导出");
     ensure!(max_points > 0, "没有可写轮廓");
     l(&mut loca, glyf.len());
     p(&mut head, 16, 3);
-    p(&mut head, 44, 0);
+    p(&mut head, 44, i32::from(style == "Bold"));
     p(&mut head, 50, 1);
     for (i, num) in ext.into_iter().enumerate() {
         p(&mut head, 36 + i * 2, num)
@@ -436,7 +497,18 @@ pub fn export(
     let mut os = table(f, b"OS/2")?.to_vec();
     ensure!(os.len() >= 78, "缺少有效 OS/2");
     p(&mut os, 2, (total / n as i64).min(32767) as i32);
-    p(&mut os, 62, 64);
+    let weight = match style {
+        "Light" => 300,
+        "Regular" => 400,
+        "Bold" => 700,
+        _ => s
+            .axes
+            .get("wght")
+            .map_or(u(&os, 4)? as i32, |x| x.round() as i32)
+            .clamp(1, 1000),
+    };
+    p(&mut os, 4, weight);
+    p(&mut os, 62, if style == "Bold" { 32 } else { 64 });
     let up = (u(&os, 74)? as i32).max(ext[3]);
     let down = (u(&os, 76)? as i32).max(-ext[1]);
     p(&mut os, 74, up);
@@ -446,6 +518,10 @@ pub fn export(
             let val = (u(&os, off)? as i16 as f32 * s.height / 100.).round() as i32;
             p(&mut os, off, val)
         }
+    }
+    let gpos = Spacing::read(f)?.encode(f, s)?;
+    if !gpos.is_empty() {
+        t.insert(*b"GPOS", gpos);
     }
     let kerning = kern(f, s)?;
     if !kerning.is_empty() {
@@ -466,7 +542,16 @@ pub fn export(
         (b"glyf", glyf),
         (b"loca", loca),
         (b"cmap", table(f, b"cmap")?.to_vec()),
-        (b"name", names(f, name, variable)?),
+        (
+            b"name",
+            names(
+                f,
+                family,
+                if style.is_empty() { "Regular" } else { style },
+                name,
+                variable,
+            )?,
+        ),
     ] {
         t.insert(*tag, data);
     }
@@ -482,14 +567,17 @@ pub fn export(
             crate::cff::pack(programs, &ps_name(name), f.units_per_em(), ext)?,
         );
     }
+    ensure!(!progress(97), "已取消导出");
     let raw = pack(&t, if otf { 0x4f54544f } else { 65536 }, false)?;
     let check = Face::parse(&raw, 0).context("导出复读失败")?;
     ensure!(
         check.number_of_glyphs() == n && sum(&raw) == 0xb1b0afba,
         "校验失败"
     );
+    ensure!(!progress(99), "已取消导出");
     if format == "woff2" {
-        return crate::codec::convert(format, &raw);
+        drop(t);
+        return crate::codec::convert_job(format, &raw, || progress(99));
     }
     if web {
         q(
@@ -497,6 +585,7 @@ pub fn export(
             8,
             d(table(&check, b"head")?, 8)?,
         );
+        drop(raw);
         pack(&t, 65536, true)
     } else {
         Ok(raw)
@@ -514,4 +603,50 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
         return Err(e.into());
     }
     Ok(())
+}
+
+// 大字库分块计算，并按原 GID 写入。每路只允许一个待写块，取消时接收端释放，工作线程随即退出。
+fn ordered_glyphs(
+    n: u16,
+    make: impl Fn(u16) -> Result<Glyph> + Sync,
+    mut write: impl FnMut(u16, Glyph) -> Result<()>,
+) -> Result<()> {
+    const BLOCK: usize = 16;
+    let lanes = if n < 5000 {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(3))
+    };
+    if lanes == 1 {
+        for i in 0..n {
+            write(i, make(i)?)?;
+        }
+        return Ok(());
+    }
+    std::thread::scope(|scope| -> Result<()> {
+        let mut queues = Vec::new();
+        let count = n as usize;
+        let make = &make;
+        for lane in 0..lanes {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            queues.push(rx);
+            scope.spawn(move || {
+                for first in (lane * BLOCK..count).step_by(lanes * BLOCK) {
+                    let batch = (first..(first + BLOCK).min(count))
+                        .map(|i| make(i as u16))
+                        .collect::<Result<Vec<_>>>();
+                    if tx.send(batch).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        for (b, first) in (0..count).step_by(BLOCK).enumerate() {
+            let block = queues[b % lanes].recv().context("字形生成中断")??;
+            for (i, g) in block.into_iter().enumerate() {
+                write((first + i) as u16, g)?
+            }
+        }
+        Ok(())
+    })
 }

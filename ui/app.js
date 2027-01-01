@@ -5,6 +5,10 @@ const $ = (id) => document.getElementById(id),
   html = (id, s) => ($(id).innerHTML = s),
   clone = structuredClone.bind(window);
 const icons = {
+  columns: 'M3 4H21V20H3ZM12 4V20M6 9H9M15 9H18M6 13H9M15 13H18',
+  clock: 'M3 11A9 9 0 1 0 6 5L3 8M3 3V8H8M12 7V12L15 14',
+  settings:
+    'M3 7H8M12 7H21M3 17H13M17 17H21M12 7A2 2 0 1 1 8 7A2 2 0 1 1 12 7M17 17A2 2 0 1 1 13 17A2 2 0 1 1 17 17',
   help: 'M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M9 9A3 3 0 1 1 13 12Q12 12 12 14M12 17V17.1',
   file: 'M5 3H14L19 8V21H5ZM14 3V9H19',
   undo: 'M9 5L3 11L9 17M3 11H14Q21 11 20 19',
@@ -77,12 +81,24 @@ window.onunhandledrejection = (e) => {
 async function api(route, body = {}, binary = false) {
   const r = await fetch(route, {
     method: 'POST',
+    signal: ['fonts', 'ping'].includes(route) ? AbortSignal.timeout(6000) : undefined,
     body: body instanceof Blob ? body : JSON.stringify(body),
   });
   if (!r.ok) throw Error((await r.text()) || '本地会话已结束，请重新启动');
   return binary ? r.blob() : r.json();
 }
-setInterval(() => api('ping').catch(() => txt('state', '本地会话已断开，请重新启动')), 25000);
+setInterval(async () => {
+  try {
+    await api('ping');
+    if (!$('retry').hidden && font) {
+      $('retry').hidden = true;
+      refresh();
+    }
+  } catch {
+    txt('state', '本地会话已断开');
+    $('retry').hidden = false;
+  }
+}, 15000);
 function download(data, name) {
   let a = document.createElement('a');
   a.href = URL.createObjectURL(data instanceof Blob ? data : new Blob([data]));
@@ -204,10 +220,7 @@ function updateHistory() {
   $('redo').disabled = pos >= history.length - 1;
   let serialized = JSON.stringify(project());
   $('dirty').hidden = serialized === original;
-  try {
-    if (!$('dirty').hidden) sessionStorage.setItem('draft', serialized);
-    else sessionStorage.removeItem('draft');
-  } catch {}
+  rememberDraft(serialized, !$('dirty').hidden);
   txt('history', pos > 0 ? '操作记录  ' + pos + ' / ' + (history.length - 1) : '');
 }
 function record(reset = false) {
@@ -227,7 +240,10 @@ function record(reset = false) {
   if (state !== history[pos]) {
     history.splice(pos + 1);
     history.push(state);
-    if (history.length > 80) history.shift();
+    // 限制大型节点工程的历史快照总量，保留最后一步。
+    let bytes = history.reduce((n, entry) => n + entry.length * 2, 0);
+    while (history.length > 1 && (history.length > 80 || bytes > 16 * 1024 * 1024))
+      bytes -= history.shift().length * 2;
     pos = history.length - 1;
   }
   updateHistory();
@@ -237,6 +253,7 @@ function undo(dir) {
   let a = JSON.parse(history[(pos += dir)]);
   params = a.params;
   ref = a.ref;
+  pinFonts();
   sel = a.sel;
   $('sample').value = a.text;
   $('scene').selectedIndex = a.scene;
@@ -265,8 +282,10 @@ function library() {
         : kind === 0 && !filter
           ? fonts.filter((f) => f.rank >= 0).sort((a, b) => a.rank - b.rank)
           : fonts.concat(imported);
+  if (kind === 3) entries = favoriteList();
   entries = entries.filter((f) => (f.name + f.filename + f.type).toLowerCase().includes(filter));
   let list = $('list');
+  visibleSamples.disconnect();
   list.replaceChildren();
   for (const entry of entries) {
     let row = document.createElement('button');
@@ -281,8 +300,12 @@ function library() {
       esc(entry.type) +
       '</small></div>';
     row.firstChild.style.fontFamily = entry.family || 'Segoe UI';
-    row.onclick = () => choose(entry);
+    row.onclick = () => (kind === 3 ? openFavorite(entry) : choose(entry));
     list.append(row);
+    if (entry.sample != null) {
+      row.dataset.sample = entry.sample;
+      visibleSamples.observe(row);
+    }
   }
   if (!entries.length) list.innerHTML = '<p style="margin:18px">暂无匹配字体，可从本地导入。</p>';
 }
@@ -302,6 +325,7 @@ async function getFont(entry, index = 0) {
       : entry.blob
         ? await api('import', entry.blob)
         : await api('system', { file: entry.file, index });
+  if (entry.blob) entry.id = f.id;
   if (f.index !== index) f = await api('face', { id: f.id, index });
   return { ...f, sample: entry.sample, file: entry.file, filename: entry.filename };
 }
@@ -314,6 +338,7 @@ async function choose(entry, index = 0, asRef = false) {
     if (serial !== loadId) return;
     if (asRef) {
       ref = f;
+      pinFonts();
       params.mix = 0;
       controls();
       change();
@@ -328,10 +353,9 @@ async function choose(entry, index = 0, asRef = false) {
       font && !scenes.includes($('sample').value) && $('sample').value !== '字塑之美'
         ? $('sample').value
         : null;
-    let chinese =
-      /[\u4e00-\u9fff]|msyh|simsun|simhei|simkai|notosanssc|zcool|mashan|longcang|misans/i.test(
-        entry.name + entry.filename,
-      );
+    let chinese = /[\u4e00-\u9fff]|msyh|simsun|simhei|simkai|notosanssc|zcool|mashan|longcang|misans/i.test(
+      entry.name + entry.filename,
+    );
     activate(f, null, {
       params: def(),
       text: keepText || (chinese ? '字塑之美' : 'Forma'),
@@ -342,13 +366,16 @@ async function choose(entry, index = 0, asRef = false) {
     error(e);
   }
 }
-function activate(f, r, doc) {
+function activate(f, r, doc, incomingKey) {
+  beginDocument(incomingKey);
   offset = 0;
   baseKey = '';
   base = {};
   glyphs = {};
   font = f;
   ref = r;
+  updateStar();
+  pinFonts();
   params = { ...def(), ...doc.params };
   sel = doc.choice || 'F';
   chosen = null;
@@ -422,10 +449,14 @@ async function receive(file, type = 0) {
   library();
   await choose(e, 0, type === 1);
 }
-async function restore(doc) {
+async function restore(doc, origin = {}) {
+  const serial = ++loadId;
+  const previous = font && JSON.stringify(project());
   async function resolve(s) {
     if (!s) return null;
-    let entries = [...imported, ...fonts].filter((e) => e.filename === s.filename || e.blob);
+    const entries = [...imported, ...fonts]
+      .filter((e) => e.filename === s.filename || (e.blob && e.id === s.id))
+      .sort((a, b) => Number(b.filename === s.filename) - Number(a.filename === s.filename));
     for (let e of entries) {
       let f;
       try {
@@ -448,10 +479,28 @@ async function restore(doc) {
       refId: r?.id,
       refIndex: r?.index,
     });
+    if (serial !== loadId) return;
+    if (previous && previous !== JSON.stringify(project()) && !confirm('加载期间工程已改变，仍要打开吗？'))
+      return;
     $('modal').close();
-    activate(f, r, doc);
-    note('工程已恢复，来源校验通过');
+    restoring = true;
+    try {
+      activate(f, r, doc, origin.key);
+      if (origin.draft) {
+        if (origin.key) draftKey = origin.key;
+        original = '';
+      } else {
+        if (origin.key) recentKey = origin.key;
+        saveRecent(project());
+      }
+    } finally {
+      restoring = false;
+    }
+    updateHistory();
+    note(origin.draft ? '草稿已恢复，请保存工程' : '工程已恢复，来源校验通过');
+    return true;
   } catch (e) {
+    if (serial !== loadId) return;
     if (!e.source) throw e;
     modal(
       '重新定位字体',
@@ -464,26 +513,38 @@ async function restore(doc) {
       if (!file) return;
       let f = await api('import', file);
       if (f.id !== e.source.id) throw Error('指纹不一致，未替换当前工程');
-      imported.unshift({ blob: file, name: f.name, filename: e.source.filename, type: '已定位' });
-      await restore(doc);
+      imported.unshift({ blob: file, id: f.id, name: f.name, filename: e.source.filename, type: '已定位' });
+      await restore(doc, origin);
     };
+    return false;
   }
 }
-$('files').onchange = () => receive($('files').files[0], action);
-document.ondragover = (e) => e.preventDefault();
+async function acceptFiles(files, type = 0) {
+  const items = Array.from(files);
+  if (!items.length) return;
+  if (items.length === 1) return receive(items[0], type);
+  if (type === 1 || items.length > 4 || items.some((f) => !/\.(ttf|ttc|otf|woff2?)$/i.test(f.name)))
+    throw Error('可同时拖入 2 到 4 个字体对比。工程、预设和参考字体请单独打开');
+  if (items.some((f) => f.size > 96 * 1024 * 1024)) throw Error('单个字体超过 96 MB');
+  const entries = items.map((blob) => ({ blob, name: blob.name, filename: blob.name, type: '本地导入' }));
+  imported.unshift(...entries);
+  library();
+  await sideBySide(entries);
+}
+$('files').onchange = () => acceptFiles($('files').files, action);
+document.ondragover = (e) => {
+  e.preventDefault();
+  document.body.classList.add('dropping');
+};
+document.ondragleave = (e) => {
+  if (!e.relatedTarget) document.body.classList.remove('dropping');
+};
 document.ondrop = (e) => {
   e.preventDefault();
-  receive(e.dataTransfer.files[0]);
+  document.body.classList.remove('dropping');
+  if (!$('modal').open) acceptFiles(e.dataTransfer.files);
 };
-click('save', () => {
-  if (!font) return;
-  record();
-  let doc = project();
-  download(JSON.stringify(doc, null, 2), doc.name + '.gbend');
-  original = JSON.stringify(doc);
-  updateHistory();
-  note('已请求保存工程 · 请保留来源字体');
-});
+click('save', () => saveProject());
 $('title').oninput = updateHistory;
 $('sample').oninput = () => {
   zoom = 1;
@@ -558,6 +619,15 @@ function path(g) {
   }
   return (g.d = d);
 }
+let pageCapacity = 8,
+  sourceGaps = {},
+  renderedGaps = {},
+  spacingKey = '',
+  sourceKey = '';
+async function readGaps(f, s, text) {
+  if (!f.tables.some((tag) => tag === 'GPOS' || tag === 'kern')) return {};
+  return api('spacing', { id: f.id, index: f.index, params: { axes: s.axes, width: s.width }, text });
+}
 function sampleChars() {
   return [...new Set([...(mode === 1 ? '' : $('sample').value), sel, ...letters])]
     .filter((c) => !['\n', '\r'].includes(c))
@@ -583,14 +653,34 @@ async function render() {
     let n = Math.max(4, Math.floor(($('strip').clientWidth + 7) / 67)),
       chars = [...sets[page]];
     if (page === 0) chars = [...new Set([...$('sample').value.replace(/\s/g, ''), ...chars])];
+    pageCapacity = n;
     letters = chars.slice(offset, offset + n);
     let text = sampleChars();
+    const sample = $('sample').value;
     let key = font.id + ':' + font.index + ':' + text;
-    let [next, raw] = await Promise.all([
-      api('preview', { ...query(), text }),
-      baseKey === key ? base : api('preview', { ...query(def()), text }),
+    const refKey = JSON.stringify([font.id, font.index, sample]);
+    const nextKey = JSON.stringify([refKey, params.width, params.axes]);
+    const originalGaps = sourceKey === refKey ? sourceGaps : readGaps(font, def(), sample);
+    const nextRequest = api('preview', { ...query(), text });
+    const [next, raw, natural, adjusted] = await Promise.all([
+      nextRequest,
+      baseKey === key
+        ? base
+        : JSON.stringify(params) === JSON.stringify(def())
+          ? nextRequest
+          : api('preview', { ...query(def()), text }),
+      originalGaps,
+      spacingKey === nextKey
+        ? renderedGaps
+        : !Object.keys(params.axes).length && params.width === 100
+          ? originalGaps
+          : readGaps(font, params, sample),
     ]);
-    if (ver !== revision && key !== font.id + ':' + font.index + ':' + sampleChars()) return;
+    if (ver !== revision) return;
+    sourceKey = refKey;
+    spacingKey = nextKey;
+    sourceGaps = natural;
+    renderedGaps = adjusted;
     glyphs = next;
     base = raw;
     baseKey = key;
@@ -600,14 +690,15 @@ async function render() {
     let miss = [
       ...new Set([...(mode === 1 ? sel : $('sample').value)].filter((c) => !/\s/.test(c) && !glyphs[c])),
     ];
-    txt(
-      'warning',
-      miss.length
-        ? '缺字 ' + miss.length + ' 个 · ' + miss.slice(0, 12).join(' ')
-        : params.mix
-          ? '当前有 ' + Object.values(next).filter((g) => g?.mixed).length + ' 个兼容字形参与融合'
-          : '',
-    );
+    if (!highlighting)
+      txt(
+        'warning',
+        miss.length
+          ? '缺字 ' + miss.length + ' 个 · ' + miss.slice(0, 12).join(' ')
+          : params.mix
+            ? '当前有 ' + Object.values(next).filter((g) => g?.mixed).length + ' 个兼容字形参与融合'
+            : '',
+      );
   } catch (e) {
     if (ver === revision) error(e);
   } finally {
@@ -655,25 +746,27 @@ function code(c) {
   return 'U+' + c.codePointAt(0).toString(16).padStart(4, '0').toUpperCase();
 }
 function step(dir) {
-  let n = letters.length || 8;
+  let n = pageCapacity;
   let len =
-    page === 0
-      ? new Set([...$('sample').value.replace(/\s/g, ''), ...sets[0]]).size
-      : [...sets[page]].length;
+    page === 0 ? new Set([...$('sample').value.replace(/\s/g, ''), ...sets[0]]).size : [...sets[page]].length;
   offset += dir * n;
   if (offset >= len) {
     page = (page + 1) % sets.length;
     offset = 0;
   } else if (offset < 0) {
     page = (page + sets.length - 1) % sets.length;
-    offset = Math.floor(([...sets[page]].length - 1) / n) * n;
+    const len =
+      page === 0
+        ? new Set([...$('sample').value.replace(/\s/g, ''), ...sets[0]]).size
+        : [...sets[page]].length;
+    offset = Math.floor((len - 1) / n) * n;
   }
   refresh();
 }
 click('next', () => step(1));
 click('prev', () => step(-1));
-function pairGap(a, b, s) {
-  return ((s.pairs[a + b] || 0) * font.upm) / 1000;
+function pairGap(a, b, s, gaps = renderedGaps, upm = font.upm) {
+  return Object.hasOwn(s.pairs, a + b) ? Math.round((s.pairs[a + b] * upm) / 1000) : gaps[a + b] || 0;
 }
 function layout(map, source) {
   let rows = [],
@@ -696,7 +789,7 @@ function layout(map, source) {
         right = 0;
         last = '';
       }
-      if (last && !source) x += pairGap(last, c, params);
+      if (last) x += source ? sourceGaps[last + c] || 0 : pairGap(last, c, params);
       if (g) {
         left = Math.min(left, x + g.bounds[0]);
         right = Math.max(right, x + g.bounds[2]);
@@ -709,6 +802,7 @@ function layout(map, source) {
   }
   return rows;
 }
+let highlighting = false;
 function draw() {
   if (!font) return;
   let w = $('stage').clientWidth,
@@ -766,6 +860,11 @@ function draw() {
       dash +
       '"/>'
     );
+  }
+  const flagged = highlighting ? new Set() : null;
+  if (highlighting) {
+    const result = inspectSample(mode === 1 ? sel : $('sample').value, glyphs, renderedGaps, flagged);
+    txt('warning', result);
   }
   function paint(lines, raw) {
     let center = h * (split ? (raw ? 0.25 : 0.75) : 0.5) + pan[1];
@@ -828,7 +927,15 @@ function draw() {
         }
         content +=
           '<g fill="' +
-          (raw ? (split ? 'var(--hint)' : '#f4603990') : mode === 1 ? '#adaba944' : 'var(--fg)') +
+          (!raw && flagged?.has(c)
+            ? '#ec4133'
+            : raw
+              ? split
+                ? 'var(--hint)'
+                : '#f4603990'
+              : mode === 1
+                ? '#adaba944'
+                : 'var(--fg)') +
           '" ' +
           (mode === 1 && !raw ? 'stroke="var(--fg)" stroke-width="' + 1.3 / scale + '"' : '') +
           '>' +
@@ -1032,10 +1139,7 @@ function tuner(box, desc, obj = params, base = def(), onSet = () => {}) {
       refresh();
     };
     e.onchange = () => {
-      obj[key] = Math.max(
-        min,
-        Math.min(max, e.value === '' ? (obj[key] ?? base[key]) : Number(e.value)),
-      );
+      obj[key] = Math.max(min, Math.min(max, e.value === '' ? (obj[key] ?? base[key]) : Number(e.value)));
       sync(obj[key]);
       onSet();
       change();
@@ -1093,8 +1197,7 @@ function controls() {
   html('controlsList', '');
   html('more', '');
   for (let a of font.axes) {
-    let name =
-      { wght: '字重', wdth: '宽度', opsz: '视觉字号', slnt: '倾角', ital: '斜体' }[a.tag] || '轴';
+    let name = { wght: '字重', wdth: '宽度', opsz: '视觉字号', slnt: '倾角', ital: '斜体' }[a.tag] || '轴';
     tuner(
       'controlsList',
       [a.tag, name + ' · ' + a.tag, a.min, a.max, '', a.max - a.min <= 5 ? 0.01 : 1],
@@ -1139,7 +1242,7 @@ function controls() {
       'modeBox',
       '<h3>风格坐标</h3><p>横轴调整宽窄，纵轴调整笔画粗细。</p><div class="pad" id="pad"><b id="dot"></b></div><div class="row"><label>紧凑</label><label>舒展</label></div><div class="stack"><button class="outline" id="ref">' +
         esc(ref?.name || '选择参考字体') +
-        '</button><button class="outline" id="match">匹配参考特征</button></div><div id="mixture"></div><p>仅节点结构一致的字形尝试插值，其余保留基础轮廓。混合前检查轮廓对应关系。</p>',
+        '</button><button class="outline" id="match">智能匹配参考</button></div><div id="mixture"></div><p>仅节点结构一致的字形尝试插值，其余保留基础轮廓。混合前检查轮廓对应关系。</p>',
     );
     function dot() {
       Object.assign($('dot').style, {
@@ -1237,32 +1340,37 @@ click('reset', () => {
   change();
 });
 async function match() {
-  let text = 'HOMWnaoeig023永字山水日天地中';
-  let [a, b] = await Promise.all([font, ref].map((f) => api('preview', { ...query(def(), f), text })));
-  let ratios = [];
-  for (let c of text) {
-    if (!a[c]?.advance || !b[c]?.advance) continue;
-    let h = (g) => g.bounds[3] - g.bounds[1],
-      w = (g) => g.bounds[2] - g.bounds[0];
-    if (!h(a[c]) || !w(a[c])) continue;
-    let k = font.upm / ref.upm;
-    ratios.push([
-      (k * w(b[c])) / w(a[c]),
-      (k * h(b[c])) / h(a[c]),
-      a[c].advance / font.upm,
-      b[c].advance / ref.upm,
-    ]);
+  if (!ref) return note('请先选择参考字体');
+  const button = $('match'),
+    base = JSON.stringify(project());
+  button.disabled = true;
+  button.textContent = '正在拟合字形…';
+  try {
+    const fit = await api('fit', { ...query(), text: $('sample').value });
+    if (base !== JSON.stringify(project()) || !button.isConnected) return note('设计已变化，请重新匹配');
+    const improvement = fit.before > 0 ? Math.round(100 * (1 - fit.after / fit.before)) : 0;
+    const line = await fitPreview(fit);
+    if (base !== JSON.stringify(project()) || !button.isConnected) return note('设计已变化，请重新匹配');
+    propose(
+      fit.values,
+      '拟合 ' +
+        fit.count +
+        ' 个共有字形（当前文字 ' +
+        fit.shared +
+        ' 个） · ' +
+        fit.chars +
+        '。五项参数调整后，样本几何误差预计降低 ' +
+        improvement +
+        '%。' +
+        (fit.values.weight <= -fit.thinLimit ? '已限制减重幅度，请复查细笔画。' : '') +
+        (fit.shared < 3 ? '当前文字可用样本少，包含辅助字符，请先试看。' : '') +
+        (fit.missing ? ' 未共同覆盖 ' + [...fit.missing].slice(0, 8).join('') : ''),
+    );
+    $('modalBody').prepend(line);
+  } finally {
+    button.disabled = false;
+    button.textContent = '智能匹配参考';
   }
-  if (ratios.length < 3) return note('共同样本不足，至少需要三个可比较字形');
-  let med = (i) => ratios.map((r) => r[i]).sort((a, b) => a - b)[Math.floor(ratios.length / 2)];
-  propose(
-    {
-      width: Math.round(med(0) * 100),
-      height: Math.round(med(1) * 100),
-      tracking: Math.round(1000 * (med(3) - med(0) * med(2))),
-    },
-    '共有 ' + ratios.length + ' 个样本，以字面宽高及前进宽度的中位数估算。',
-  );
 }
 function propose(values, explain) {
   let rows = [...common, ...additional].filter(([k]) => k in values);
@@ -1361,110 +1469,30 @@ click('export', () => {
     '导出字体',
     '<label class="field">新字体家族名称<input class="input" id="outputName" maxlength="55" value="' +
       esc(project().name) +
-      '"></label><label class="field">目标格式<select id="outputFormat"><option value="ttf">TrueType · 静态 TTF</option><option value="variable">可变 TTF · 新建 75–125% 字宽轴</option><option value="woff">网页字体 · WOFF</option><option value="woff2">网页字体 · WOFF2（扩展）</option><option value="otf">OpenType · CFF OTF</option><option value="family">静态家族 · 轻体 / 常规 / 粗体</option></select></label><p class="warn">生成新的横排展示字体。保留字符映射，复合字形会展开，三次曲线会近似转换。移除原提示指令、复杂排版、竖排与原有可变轴，原生 GPOS 字距不保留。请检查小字号和复杂文字。' +
+      '"></label><label class="field">目标格式<select id="outputFormat"><option value="ttf">TrueType · 静态 TTF</option><option value="variable">可变 TTF · 新建 75–125% 字宽轴</option><option value="woff">网页字体 · WOFF</option><option value="woff2">网页字体 · WOFF2（扩展）</option><option value="otf">OpenType · CFF OTF</option><option value="family">静态家族 · 轻体 / 常规 / 粗体</option></select></label><p hidden id="familyInfo"></p><p id="inspection" role="status">正在检查样本文字…</p><p class="warn">生成新的横排展示字体。保留字符映射，复合字形会展开，三次曲线会近似转换。移除原提示指令、复杂排版、竖排与原有可变轴，保留常用横向字距对，复杂定位需复核。请检查小字号和复杂文字。' +
       (params.mix ? ' 混合结果需逐字复核。' : '') +
       '</p><label><input id="consent" type="checkbox"> 已核对字体许可，允许修改、导出并使用新名称。</label><button class="primary" id="make" disabled>生成并保存</button><p id="progress"></p><button class="outline" id="abort" hidden>取消导出</button>',
   );
-  let consent = $('consent'),
-    make = $('make'),
-    cancel = false;
-  consent.onchange = () => (make.disabled = !consent.checked);
-  let stop = () => {
-    cancel = true;
-    api('cancel');
-  };
-  click('abort', stop);
-  make.onclick = async () => {
-    let name = $('outputName').value.trim(),
-      format = $('outputFormat').value;
-    if (!name) throw Error('请填写新名称');
-    $('err')?.remove();
-    make.disabled = consent.disabled = true;
-    $('abort').hidden = false;
-    $('modal').addEventListener('close', stop, { once: true });
-    let list =
-        format === 'family'
-          ? [
-              [' Light', -16],
-              [' Regular', 0],
-              [' Bold', 34],
-            ]
-          : [['', 0]],
-      result = [];
-    try {
-      for (let [suffix, add] of list) {
-        if (cancel) break;
-        let typ = format === 'family' ? 'ttf' : format;
-        txt(
-          'progress',
-          '正在生成 ' + (result.length + 1) + ' / ' + list.length + ' · 全部 ' + font.count + ' 个字形…',
-        );
-        let blob = await api(
-          'export',
-          {
-            ...query({ ...params, weight: Math.min(90, Math.max(-60, params.weight + add)) }),
-            format: typ,
-            name: name + suffix,
-          },
-          true,
-        );
-        if (cancel) break;
-        let ff = new FontFace('GBCheck', await blob.arrayBuffer());
-        await ff.load();
-        result.push([blob, name + suffix + (typ === 'variable' ? '.vf.ttf' : '.' + typ)]);
-      }
-      if (cancel) {
-        if ($('modal').open) txt('progress', '已取消，未写入文件');
-        return;
-      }
-      if (result.length === 1) {
-        download(...result[0]);
-        $('modal').removeEventListener('close', stop);
-        $('modal').close();
-        note('字体已通过复读和浏览器加载检查 · 已请求下载');
-      } else {
-        html('progress', '');
-        for (let a of result) {
-          let b = document.createElement('button');
-          b.textContent = '保存 ' + a[1];
-          b.onclick = () => download(...a);
-          $('progress').append(b);
-        }
-      }
-    } catch (e) {
-      if (!cancel) {
-        txt('progress', '未写入字体。');
-        error(e);
-      }
-    } finally {
-      $('modal').removeEventListener('close', stop);
-      make.disabled = consent.disabled = false;
-      if ($('abort')) $('abort').hidden = true;
-    }
-  };
+  bindExport();
 });
 document.onkeydown = (e) => {
   if ($('modal').open) return;
   let k = e.key.toLowerCase(),
     input = /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
-  if (e.ctrlKey || e.metaKey) {
-    let cmd = {
-      s: 'save',
-      o: 'open',
-      e: 'export',
-      z: e.shiftKey ? 'redo' : 'undo',
-      y: 'redo',
-      0: 'fit',
-    }[k];
-    if (cmd && !(input && ['z', 'y'].includes(k) && e.target.type !== 'range')) {
-      e.preventDefault();
-      $(cmd).click();
-    }
+  if (e.isComposing) return;
+  const key = chord(e);
+  let cmd = Object.keys(prefs.keys).find((id) => prefs.keys[id] === key);
+  if (!cmd && key === 'Ctrl+Shift+Z') cmd = 'redo';
+  if (
+    cmd &&
+    (!input ||
+      ((e.ctrlKey || e.metaKey || e.altKey) && !(['z', 'y'].includes(k) && e.target.type !== 'range')))
+  ) {
+    e.preventDefault();
+    if (!e.repeat || ['undo', 'redo'].includes(cmd)) $(cmd).click();
     return;
   }
-  if (input) return;
-  if (k === 'g') $('grid').click();
-  if (k === 'c') $('compare').click();
+  if (input || e.ctrlKey || e.metaKey || e.altKey) return;
   if (k === 'escape') resize(0);
   if (chosen != null && mode === 1 && !params.round && glyphs[sel]) {
     let vec = { arrowright: [1, 0], arrowleft: [-1, 0], arrowup: [0, 1], arrowdown: [0, -1] }[k];
@@ -1521,32 +1549,8 @@ async function init() {
       };
     }),
   );
-  let draft = sessionStorage.getItem('draft');
-  library();
-  await choose(bundled[1]);
-  if (draft) {
-    try {
-      let doc = JSON.parse(draft);
-      await restore(doc);
-      original = '';
-      updateHistory();
-      note('已从本次会话恢复未保存的工程');
-    } catch {
-      note('无法恢复上次草稿，请打开本地工程');
-    }
-  }
-  for (let e of bundled) {
-    try {
-      let fontFace = new FontFace(
-        e.family,
-        await (await api('raw', { sample: e.sample }, true)).arrayBuffer(),
-      );
-      await fontFace.load();
-      document.fonts.add(fontFace);
-    } catch {}
-  }
+  await startup();
 }
-init();
 
 // 用户主动选择扫描范围。只在本机匹配，按实际共有的样本字符给出结果。
 click('discover', () => {
@@ -1601,6 +1605,11 @@ click('discover', () => {
           '<div class="row"><b>' +
           esc(hit.name) +
           '</b><small>' +
+          '共有 ' +
+          (result.count - [...hit.missing].length) +
+          '/' +
+          result.count +
+          ' · ' +
           (hit.missing ? '缺少 ' + esc(hit.missing) : '样本齐全') +
           '</small></div><div class="row"><svg width="190" height="50" viewBox="0 ' +
           -f.upm +
@@ -1633,27 +1642,28 @@ click('discover', () => {
 click('help', () =>
   modal(
     '快速上手',
-    '<p>① 左侧精选含 9 款开放字体。“本机”读取 Windows 字体目录，也可以将字体或 .gbend 工程拖入窗口。</p><p>② 修改画布下方的文字。滚轮缩放、拖动平移、点“适应”复位。双击参数行恢复默认，右侧数字可直接输入。</p><p>③ 双击字形卡片，拖动节点或控制点。先关闭圆角再编辑节点。按住 Shift 配合方向键一次移动 10 个设计单位。</p><p>④ “找相似”按当前文字检索。选为参考后可匹配宽高和间距，轮廓融合仅处理兼容字形。</p><p>Ctrl + O 打开　 Ctrl + S 保存　 Ctrl + E 导出<br>Ctrl + Z / Y 撤销与重做　 G 辅助线　 C 对比</p><p>文件保存到浏览器下载位置。工程只存来源指纹和编辑数据，请保留原字体。扩展 WOFF2 转换需要 Python 3 与对应组件。</p>',
+    '<p>① 左侧精选含 9 款开放字体。“本机”读取 Windows 字体目录，也可以将字体或 .gbend 工程拖入窗口。</p><p>② 修改画布下方的文字。滚轮缩放、拖动平移、点“适应”复位。双击参数行恢复默认，右侧数字可直接输入。</p><p>③ 双击字形卡片，拖动节点或控制点。先关闭圆角再编辑节点。按住 Shift 配合方向键一次移动 10 个设计单位。</p><p>④ “找相似”按当前文字检索。选为参考后可拟合宽高、倾斜、粗细和间距，轮廓融合仅处理兼容字形。</p><p>快捷键可在顶部的“外观与快捷键”中查看和修改。最近工程可恢复草稿和历史版本。点击星标管理收藏，用画布上方的感叹号检查缺字和疑似轮廓问题。</p><p>工程优先使用另存为，导出文件保存到浏览器下载位置。工程只存来源指纹和编辑数据，请保留原字体。扩展 WOFF2 转换需要 Python 3 与对应组件。</p>',
   ),
 );
 click('proof', async () => {
   if (!font) return;
   if (font.sample == null && !confirm('试排需要在内存中生成衍生字体。请确认有权修改该字体。')) return;
-  modal('多字号试排', '<p id="proofWait">生成字体并交给浏览器排版…</p><div id="proofBox"></div>');
+  modal('场景试排', '<p id="proofWait">生成字体并交给浏览器排版…</p><div id="proofBox"></div>');
   let box = $('proofBox');
-  let blob = await api(
-    'export',
-    { ...query(), format: 'ttf', name: 'GlyphBend Proof ' + Date.now() },
-    true,
-  );
-  if (!box.isConnected) return;
+  const proofText = $('sample').value;
+  const [blob, proofGlyphs] = await Promise.all([
+    api('export', { ...query(), format: 'ttf', name: 'GlyphBend Proof ' + Date.now() }, true),
+    api('preview', { ...query(), text: proofText + 'const type = 42;' }),
+  ]);
+  if (!box.isConnected || !$('modal').open) return;
   let face = new FontFace('GBProof' + Date.now(), await blob.arrayBuffer());
   await face.load();
-  if (!box.isConnected) return;
+  if (!box.isConnected || !$('modal').open) return;
   document.fonts.add(face);
   $('modal').addEventListener('close', () => document.fonts.delete(face), { once: true });
   txt('proofWait', '使用导出后的 TTF 实际排版 · 缺字用 □ 标明');
-  let str = [...$('sample').value].map((c) => (glyphs[c] || /\s/.test(c) ? c : '□')).join('');
+  let str = [...proofText].map((c) => (proofGlyphs[c] || /\s/.test(c) ? c : '□')).join('');
+  proofScenes(box, face, str, proofGlyphs);
   for (let size of [12, 16, 24, 36, 54, 76]) {
     let row = document.createElement('div'),
       label = document.createElement('label'),
