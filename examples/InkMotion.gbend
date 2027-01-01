@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "GB InkMotion",
+  "source": {
+    "id": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d",
+    "index": 0,
+    "filename": "ZCOOL KuaiLe.ttf",
+    "name": "ZCOOL KuaiLe"
+  },
+  "reference": null,
+  "params": {
+    "width": 92,
+    "slant": 6,
+    "tracking": 32,
+    "round": 12
+  },
+  "text": "字塑之美",
+  "choice": "字",
+  "zoom": 1,
+  "scene": 0,
+  "dark": false
+}

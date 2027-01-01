@@ -1,0 +1,248 @@
+// 仅启动隔离的无头浏览器，不连接现有桌面或浏览器。
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+const dir = path.resolve('test-results');
+await fs.mkdir(dir, { recursive: true });
+const app = spawn(process.env.GB_EXE || 'target/release/GlyphBend.exe', ['--serve'], {
+  windowsHide: true,
+});
+app.stderr.on('data', (d) => console.log(String(d).slice(0, 100)));
+let chrome;
+try {
+  const url = (await once(app.stdout, 'data'))[0].toString().trim();
+  assert.match(url, /^http:\/\/127\.0\.0\.1:/);
+  const profile = await fs.mkdtemp(path.join(dir, 'headless-'));
+  chrome = spawn(
+    process.env.GB_CHROME || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    [
+      '--headless=new',
+      '--disable-crashpad-for-testing',
+      '--disable-breakpad',
+      '--disable-crash-reporter',
+      '--disable-extensions',
+      '--no-first-run',
+      '--disable-background-networking',
+      '--disable-sync',
+      '--user-data-dir=' + profile,
+      '--remote-debugging-port=0',
+      url,
+    ],
+    { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] },
+  );
+  chrome.stderr.on('data', (d) => {
+    if (process.env.DEBUG) console.log(String(d).slice(0, 500));
+  });
+  let id = 0,
+    session,
+    buf = '',
+    pending = new Map(),
+    errors = [];
+  const urlWs = await new Promise((ok, no) => {
+    let t = setTimeout(() => no(Error('no browser')), 10000);
+    chrome.stderr.on('data', (d) => {
+      let m = String(d).match(/ws:.*?[^\s]+/);
+      if (m) {
+        clearTimeout(t);
+        ok(m[0]);
+      }
+    });
+    chrome.on('exit', (c) => {
+      clearTimeout(t);
+      no(Error('headless exited ' + c));
+    });
+  });
+  const ws = new WebSocket(urlWs);
+  await once(ws, 'open');
+  ws.onmessage = (e) => {
+    let msg = JSON.parse(e.data);
+    if (msg.id) pending.get(msg.id)?.(msg);
+    else if (msg.method === 'Runtime.exceptionThrown')
+      errors.push(msg.params.exceptionDetails.exception?.description);
+  };
+  function send(method, params = {}, sessionId = session) {
+    return new Promise((resolve, reject) => {
+      let n = ++id,
+        t = setTimeout(() => reject(Error('timeout ' + method)), 60000);
+      pending.set(n, (m) => {
+        clearTimeout(t);
+        pending.delete(n);
+        m.error ? reject(Error(m.error.message)) : resolve(m.result);
+      });
+      ws.send(JSON.stringify({ id: n, method, params, sessionId }));
+    });
+  }
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await wait(2300);
+  let target = (await send('Target.getTargets')).targetInfos.find(
+    (t) => t.type === 'page' && t.url.startsWith(url),
+  )?.targetId;
+  if (!target) throw Error('No app page');
+  session = (await send('Target.attachToTarget', { targetId: target, flatten: true })).sessionId;
+  await send('Runtime.enable');
+  await send('Page.enable');
+  async function size(width, height) {
+    await send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await wait(200);
+  }
+  await size(1440, 900);
+  await wait(900);
+  async function ev(expression) {
+    let r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails)
+      throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    return r.result.value;
+  }
+  async function shot(name) {
+    let r = await send('Page.captureScreenshot', { format: 'png' });
+    await fs.writeFile(path.join(dir, name + '.png'), Buffer.from(r.data, 'base64'));
+  }
+  async function ready() {
+    for (let i = 0; i < 100; i++) {
+      if (await ev("!!document.querySelector('#paper path') && !paintTimer && !busyPreview && !queued")) return;
+      await wait(40);
+    }
+    throw Error(
+      'no rendering ' +
+        (await ev(
+          "document.getElementById('notice')?.textContent+' '+document.body.innerText.slice(-190)",
+        )),
+    );
+  }
+  console.log('UI', await ev("document.title+' '+document.body.innerText.slice(-260)"), errors);
+  for (let i = 0; i < 10 && !(await ev("document.title.includes('GlyphBend')")); i++) await wait(300);
+  if (!(await ev("document.title.includes('GlyphBend')"))) throw Error('Edge first load failed');
+  await ready();
+  const version = (await fs.readFile('Cargo.toml', 'utf8')).match(/^version = "([^"]+)"/m)[1];
+  assert.equal(await ev("document.querySelector('.version').textContent.split('/').pop().trim()"), version);
+  await ev("document.querySelector('.brand img').decode()");
+  for (const asset of ['glyphbend.svg', 'glyphbend.ico']) {
+    const res = await fetch(new URL(asset, url));
+    assert.equal(res.status, 200);
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), await fs.readFile('assets/' + asset));
+  }
+  assert.equal(await ev("document.querySelector('link[rel=icon]').getAttribute('href')"), 'glyphbend.ico');
+  await shot('editor');
+  await ev(
+    "$('controlsList').querySelector('input[type=range]').value=83;let sld=$('controlsList').querySelector('input[type=range]');sld.oninput();sld.onchange()",
+  );
+  await wait(100);
+  assert.equal(await ev('params.width'), 83);
+  await ev("$('undo').click()");
+  assert.equal(await ev('params.width'), 100);
+  await ev("$('redo').click()");
+  assert.equal(await ev('params.width'), 83);
+  await ev('setMode(1)');
+  await wait(250);
+  await shot('nodes');
+  assert(await ev("document.querySelectorAll('.node').length>1"));
+  await ev('setMode(2)');
+  await wait(130);
+  await shot('blend');
+  await ev('setMode(0)');
+  await ev('setMode(1)');
+  await wait(180);
+  const node = await ev(
+    "(()=>{let r=document.querySelector('.node').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()",
+  );
+  for (const [type, dx] of [
+    ['mousePressed', 0],
+    ['mouseMoved', 8],
+    ['mouseReleased', 8],
+  ])
+    await send('Input.dispatchMouseEvent', {
+      type,
+      x: node[0] + dx,
+      y: node[1],
+      button: 'left',
+      buttons: type === 'mouseReleased' ? 0 : 1,
+      clickCount: 1,
+    });
+  await wait(150);
+  assert(await ev('Object.keys(params.edits).length===1'));
+  await ev('undo(-1);setMode(0)');
+  await wait(130);
+  assert(await ev('Object.keys(params.edits).length===0'));
+  await ev("$('larger').click()");
+  const saved = await ev('JSON.stringify(project())');
+  assert.equal(JSON.parse(saved).zoom, 1.2);
+  await ev('params.width=120;record(true);restore(JSON.parse(' + JSON.stringify(saved) + '))');
+  await ready();
+  assert.equal(await ev('params.width'), 83);
+  assert.equal(await ev("$('fit').textContent"), '120%');
+  assert.equal(await ev("$('dirty').hidden"), true);
+  await ev("$('discover').click();$('scanSystem').checked=false;$('scan').click()");
+  await wait(650);
+  assert(await ev("document.querySelectorAll('.result').length>0"));
+  await shot('match');
+  await ev("$('modal').close()");
+  await ev("$('proof').click()");
+  await wait(450);
+  assert.equal(await ev("$('proofBox').children.length"), 6);
+  await shot('proof');
+  await ev("$('modal').close()");
+  let system = await ev(
+    "(async()=>{let start=performance.now();let r=await api('match',{...query(),text:'Forma',includeSystem:true});return [r.scanned,r.hits.length,Math.round(performance.now()-start)]})()",
+  );
+  console.log('Local matching scanned / shortlist / ms', system);
+  let bundles = await ev(
+    "(async()=>{let result=[];for(let format of ['variable','woff','otf','woff2']){let b=await api('export',{...query(),name:'Web Trial',format},true);let f=new FontFace('GBTrial',await b.arrayBuffer());await f.load();result.push([format,f.status])}return result})()",
+  );
+  console.log('Format acceptance', bundles);
+  let frames = await ev(
+    '(async()=>{let timings=[];for(let n=0;n<35;n++){let t=performance.now(); params.slant=n%15;await render();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));timings.push(performance.now()-t)}return timings.sort((a,b)=>a-b)})()',
+  );
+  console.log('Frame boundary preview ms P50 / P95', frames[17], frames[33]);
+  let times = await ev(
+    "(async()=>{let times=[];for(let i=0;i<75;i++){let t=performance.now();await api('preview',{...query({...def(),slant:i%20}),text:'FormaABCDEFGHIJKL'});times.push(performance.now()-t)}return times.sort((a,b)=>a-b)})()",
+  );
+  console.log('Warm preview ms P50 / P95 / P99', times[37], times[71], times[74]);
+  let files = await ev('fonts.filter(x=>x.sample!=null).map(x=>x.name)');
+  for (let i = 0; i < files.length; i++) {
+    let result = await ev(
+      '(async()=>{let f=await getFont(fonts[' +
+        i +
+        "]);let p={...def(),slant:6,width:95};let t=performance.now();let info=await api('preview',{...query(p,f),text:'Forma永'});let time=performance.now()-t;let blob=await api('export',{...query(p,f),name:'Preview QA',format:'ttf'},true);let ff=new FontFace('Test',await blob.arrayBuffer());await ff.load();return [f.count,Math.round(time),Math.round(performance.now()-t),ff.status]})()",
+    );
+    console.log(files[i], result);
+    assert.equal(result[3], 'loaded');
+  }
+  await ev('record(true);choose(fonts[2])');
+  await wait(450);
+  await ready();
+  await shot('chinese');
+  await size(1100, 700);
+  await shot('compact');
+  await ev("$('export').click()");
+  await wait(150);
+  await shot('export');
+  await ev("$('modal').close()");
+  const examples = process.env.GB_EXAMPLES || 'examples';
+  for (const name of ['InkMotion', 'Editorial', 'MonoGrid']) {
+    const file = name + '.gbend';
+    const source = await fs.readFile(path.join(examples, file), 'utf8');
+    const expected = JSON.parse(source);
+    await ev(`receive(new File([${JSON.stringify(source)}], '${file}'))`);
+    await ready();
+    const actual = await ev('project()');
+    assert.equal(actual.source.id, expected.source.id);
+    for (const key of ['name', 'text', 'choice', 'dark', 'zoom'])
+      assert.equal(actual[key], expected[key]);
+    for (const [key, value] of Object.entries(expected.params))
+      assert.deepEqual(actual.params[key], value);
+    assert.equal(await ev("$('dirty').hidden && !$('modal').open"), true);
+    console.log(file, 'restored');
+  }
+  assert.deepEqual(errors, []);
+  console.log('UI checks passed');
+} finally {
+  chrome?.kill();
+  app.kill();
+}

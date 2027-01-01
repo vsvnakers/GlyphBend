@@ -1,0 +1,503 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod samples;
+use anyhow::{bail, ensure, Context, Result};
+use glyphbend::*;
+use samples::FONTS;
+use serde_json::{json, Value};
+use std::{
+    env, fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use ttf_parser::Face;
+type Fonts = Vec<(String, Arc<Vec<u8>>)>;
+struct App {
+    prefix: String,
+    host: String,
+    files: Vec<PathBuf>,
+    fonts: Mutex<Fonts>,
+    cancel: AtomicUsize,
+    busy: AtomicUsize,
+}
+fn system() -> Vec<PathBuf> {
+    let path =
+        PathBuf::from(env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
+    let mut fonts: Vec<_> = fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| matches!(ext(p).as_str(), "ttf" | "otf" | "ttc"))
+        .collect();
+    if let Some(home) = env::var_os("USERPROFILE") {
+        let folder = PathBuf::from(home).join("AppData/Local/Microsoft/Windows/Fonts");
+        fonts.extend(
+            fs::read_dir(folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| matches!(ext(p).as_str(), "ttf" | "otf" | "ttc")),
+        );
+    }
+    fonts.sort_by_key(|p| p.file_name().unwrap().to_string_lossy().to_lowercase());
+    fonts
+}
+fn ext(p: &Path) -> String {
+    p.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase()
+}
+fn load(p: &Path) -> Result<Vec<u8>> {
+    ensure!(fs::metadata(p)?.len() <= LIMIT as u64, "字体文件过大");
+    decode(fs::read(p)?)
+}
+impl App {
+    fn lookup(&self, id: &str) -> Result<Arc<Vec<u8>>> {
+        let mut fonts = self.fonts.lock().unwrap();
+        let pos = fonts
+            .iter()
+            .position(|x| x.0 == id)
+            .context("字体已从内存清理，请重新导入")?;
+        let x = fonts.remove(pos);
+        let b = x.1.clone();
+        fonts.push(x);
+        Ok(b)
+    }
+    fn store(&self, b: Vec<u8>, index: u32) -> Result<Value> {
+        let info = describe(&b, index)?;
+        let id = info["id"].as_str().unwrap();
+        let mut fonts = self.fonts.lock().unwrap();
+        fonts.retain(|x| x.0 != id);
+        while fonts.len() >= 12
+            || fonts.iter().map(|x| x.1.len()).sum::<usize>() + b.len() > 256 * 1024 * 1024
+        {
+            fonts.remove(0);
+        }
+        fonts.push((id.to_string(), Arc::new(b)));
+        Ok(info)
+    }
+    fn action(&self, path: &str, body: Vec<u8>) -> Result<(&'static str, Vec<u8>)> {
+        let j = |v: Value| Ok(("application/json", v.to_string().into_bytes()));
+        match path {
+            "" => {
+                return Ok((
+                    "text/html; charset=utf-8",
+                    include_bytes!(concat!(env!("OUT_DIR"), "/index.html")).to_vec(),
+                ))
+            }
+            "app.js" => {
+                return Ok((
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("../ui/app.js").to_vec(),
+                ))
+            }
+            "style.css" => {
+                return Ok((
+                    "text/css; charset=utf-8",
+                    include_bytes!("../ui/style.css").to_vec(),
+                ))
+            }
+            "glyphbend.svg" => {
+                return Ok((
+                    "image/svg+xml",
+                    include_bytes!("../assets/glyphbend.svg").to_vec(),
+                ))
+            }
+            "glyphbend.ico" => {
+                return Ok((
+                    "image/x-icon",
+                    include_bytes!("../assets/glyphbend.ico").to_vec(),
+                ))
+            }
+            "ping" => return j(json!(true)),
+            "cancel" => {
+                self.cancel.fetch_add(1, Ordering::Relaxed);
+                return j(json!(true));
+            }
+            "fonts" => {
+                return j(
+                    json!({"sample":FONTS.iter().map(|a|a.0).collect::<Vec<_>>(),"system":self.files.iter().map(|p|p.file_name().unwrap().to_string_lossy()).collect::<Vec<_>>()}),
+                )
+            }
+            "import" => return j(self.store(decode(body)?, 0)?),
+            _ => (),
+        }
+        let v: Value = serde_json::from_slice(&body)?;
+        if matches!(path, "sample" | "license" | "raw") {
+            let a = FONTS
+                .get(v["sample"].as_u64().context("Invalid font")? as usize)
+                .context("Unknown sample")?;
+            return match path {
+                "license" => j(json!(a.2)),
+                "raw" => Ok(("font/ttf", a.1.to_vec())),
+                _ => j(self.store(a.1.to_vec(), 0)?),
+            };
+        }
+
+        let idx = v["index"].as_u64().unwrap_or(0) as u32;
+        if path == "system" {
+            let p = self
+                .files
+                .get(v["file"].as_u64().context("文件编号无效")? as usize)
+                .context("字体不存在")?;
+            return j(self.store(load(p)?, idx)?);
+        }
+        let b = self.lookup(v["id"].as_str().context("请先导入字体")?)?;
+        if path == "face" {
+            return j(describe(&b, idx)?);
+        }
+        let mut f = Face::parse(&b, idx)?;
+        let settings: Params = serde_json::from_value(v["params"].clone())?;
+        settings.apply(&mut f)?;
+        let rb = v["refId"].as_str().map(|id| self.lookup(id)).transpose()?;
+        let reference = rb
+            .as_ref()
+            .map(|a| Face::parse(a, v["refIndex"].as_u64().unwrap_or(0) as u32))
+            .transpose()?;
+        match path {
+            "match" => {
+                let text = v["text"].as_str().unwrap_or_default();
+                let target = matching::Target::new(&f, &settings, text)?;
+                let specimen: String = text
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .take(7)
+                    .collect();
+                let mut hits = Vec::new();
+                let mut scanned = 0;
+                let mut evaluate = |bytes: &[u8], key: Value| {
+                    if bytes == b.as_slice() {
+                        return;
+                    }
+                    if let Ok(face) = Face::parse(bytes, 0) {
+                        scanned += 1;
+                        if let Some((score, missing)) = target.score(&face) {
+                            hits.push((
+                                score,
+                                json!({"key":key,"name":face_name(&face),"missing":missing}),
+                            ))
+                        }
+                    }
+                };
+                for (i, (_, bytes, _)) in FONTS.iter().enumerate() {
+                    evaluate(bytes, json!({"sample":i}))
+                }
+                if v["includeSystem"] == true {
+                    let mut budget = 1024 * 1024 * 1024u64;
+                    for (i, p) in self.files.iter().enumerate().take(600) {
+                        if let Ok(meta) = p.metadata() {
+                            if meta.len() > budget || meta.len() > LIMIT as u64 {
+                                continue;
+                            }
+                            budget -= meta.len();
+                            if let Ok(data) = fs::read(p) {
+                                evaluate(&data, json!({"file":i}))
+                            }
+                        }
+                    }
+                }
+                hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (_, record) in hits.iter_mut().take(12) {
+                    let key = &record["key"];
+                    let tmp;
+                    let bytes = if let Some(i) = key["sample"].as_u64() {
+                        FONTS[i as usize].1
+                    } else {
+                        let Some(i) = key["file"].as_u64() else {
+                            continue;
+                        };
+                        let Ok(data) = load(&self.files[i as usize]) else {
+                            continue;
+                        };
+                        tmp = data;
+                        &tmp
+                    };
+                    if let Ok(candidate) = Face::parse(bytes, 0) {
+                        let summary = preview(&candidate, &Params::default(), None, &specimen)?;
+                        record["upm"] = json!(candidate.units_per_em());
+                        record["glyphs"] = summary;
+                    }
+                }
+                j(
+                    json!({"count":target.count(),"scanned":scanned,"hits":hits.into_iter().take(12).map(|(_,v)|v).collect::<Vec<_>>()}),
+                )
+            }
+            "preview" => {
+                let text = v["text"].as_str().context("文本不能为空")?;
+                ensure!(text.len() < 16384, "文本过长");
+                j(preview(&f, &settings, reference.as_ref(), text)?)
+            }
+            "export" => {
+                let start = self.cancel.load(Ordering::Relaxed);
+                let bytes = export(
+                    &f,
+                    &settings,
+                    reference.as_ref(),
+                    v["name"].as_str().context("请填写名称")?,
+                    v["format"].as_str().unwrap_or("ttf"),
+                    || self.cancel.load(Ordering::Relaxed) != start,
+                )?;
+                Ok(("application/octet-stream", bytes))
+            }
+            _ => bail!("未知操作"),
+        }
+    }
+    fn respond(&self, stream: TcpStream) -> Result<()> {
+        stream.set_nodelay(true)?;
+        stream.set_nonblocking(false)?;
+        let timeout = Some(Duration::from_secs(12));
+        stream.set_read_timeout(timeout)?;
+        stream.set_write_timeout(timeout)?;
+        let mut input = BufReader::new(&stream);
+        let mut output = std::io::BufWriter::with_capacity(65536, &stream);
+        for request in 0..256 {
+            let mut line = String::new();
+            if input.by_ref().take(4096).read_line(&mut line)? == 0 {
+                break;
+            }
+            let mut close = request == 255;
+            let mut parts = line.split_whitespace();
+            let method = parts.next().unwrap_or("");
+            let path = parts
+                .next()
+                .unwrap_or("")
+                .strip_prefix(&self.prefix)
+                .context("会话无效")?;
+            ensure!(
+                method == "POST"
+                    || method == "GET"
+                        && matches!(
+                            path,
+                            "" | "app.js" | "style.css" | "glyphbend.svg" | "glyphbend.ico"
+                        ),
+                "请求无效"
+            );
+            let mut len = 0;
+            let mut host = false;
+            let mut origin = method == "GET";
+            for _ in 0..60 {
+                let mut h = String::new();
+                input.by_ref().take(8192).read_line(&mut h)?;
+                if h.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = h.split_once(':') {
+                    match k.to_ascii_lowercase().as_str() {
+                        "connection" => close |= v.trim().eq_ignore_ascii_case("close"),
+                        "content-length" => len = v.trim().parse::<usize>()?,
+                        "host" => host = v.trim() == self.host,
+                        "origin" => origin = v.trim() == format!("http://{}", self.host),
+                        _ => (),
+                    }
+                }
+            }
+            ensure!(
+                host && origin
+                    && len
+                        <= if path == "import" {
+                            LIMIT
+                        } else {
+                            4 * 1024 * 1024
+                        },
+                "非法来源或请求过大"
+            );
+            let mut body = vec![0; len];
+            input.read_exact(&mut body)?;
+            let (status, kind, out) = match self.action(path, body) {
+                Ok((kind, b)) => ("200 OK", kind, b),
+                Err(e) => (
+                    "400 Bad Request",
+                    "text/plain; charset=utf-8",
+                    format!("{e:#}").into_bytes(),
+                ),
+            };
+            let connection = if close { "close" } else { "keep-alive" };
+            write!(output,"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; img-src 'self' data: blob:; font-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'\r\nConnection: {connection}\r\n\r\n",out.len())?;
+            output.write_all(&out)?;
+            output.flush()?;
+            if close {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+fn launch(url: &str) -> Result<()> {
+    let profile = env::temp_dir().join("GlyphBend-Web");
+    for key in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+        if let Some(root) = env::var_os(key) {
+            for browser in [
+                "Microsoft/Edge/Application/msedge.exe",
+                "Google/Chrome/Application/chrome.exe",
+            ] {
+                let path = PathBuf::from(&root).join(browser);
+                if path.is_file() {
+                    Command::new(path)
+                        .args([
+                            "--no-first-run",
+                            "--no-default-browser-check",
+                            "--disable-background-networking",
+                            "--disable-sync",
+                            "--window-size=1460,940",
+                        ])
+                        .arg(format!("--user-data-dir={}", profile.display()))
+                        .arg(format!("--app={url}"))
+                        .spawn()?;
+                    return Ok(());
+                }
+            }
+        }
+    }
+    bail!("未找到 Edge 或 Chrome，可用 --serve 启动后手动打开本地地址")
+}
+fn serve(open: bool) -> Result<()> {
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    let mut random = [0u8; 24];
+    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("会话启动失败"))?;
+    let app = Arc::new(App {
+        prefix: format!("/{}/", &fingerprint(&random)[..40]),
+        host: server.local_addr()?.to_string(),
+        files: system(),
+        fonts: Mutex::default(),
+        cancel: AtomicUsize::new(0),
+        busy: AtomicUsize::new(0),
+    });
+    let url = format!("http://{}{}", app.host, app.prefix);
+    println!("{}", url);
+    std::io::stdout().flush()?;
+    if open {
+        launch(&url)?
+    }
+    // 用阻塞接收替代轮询，退出时由计时线程唤醒监听。
+    let last = Arc::new(Mutex::new(Instant::now()));
+    let idle = last.clone();
+    let addr = server.local_addr()?;
+    let state = app.clone();
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(15));
+        if idle.lock().unwrap().elapsed().as_secs() > 240 && state.busy.load(Ordering::Relaxed) == 0
+        {
+            let _ = TcpStream::connect(addr);
+            break;
+        }
+    });
+    loop {
+        match server.accept() {
+            Ok((stream, _)) => {
+                if last.lock().unwrap().elapsed().as_secs() > 240
+                    && app.busy.load(Ordering::Relaxed) == 0
+                {
+                    break;
+                }
+                *last.lock().unwrap() = Instant::now();
+                if app.busy.load(Ordering::Relaxed) >= 12 {
+                    continue;
+                }
+                let a = app.clone();
+                a.busy.fetch_add(1, Ordering::Relaxed);
+                thread::spawn(move || {
+                    if let Ok(Err(e)) = std::panic::catch_unwind(|| a.respond(stream)) {
+                        eprintln!("{e}");
+                    }
+                    a.busy.fetch_sub(1, Ordering::Relaxed);
+                });
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+fn run() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args.is_empty() {
+        return serve(true);
+    }
+    let arg = |i: usize| args.get(i).map(|a| a.as_str()).context("缺少命令参数");
+    match arg(0)? {
+        "--version" | "-V" => {
+            println!("GlyphBend {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "--serve" => serve(false),
+        "inspect" => {
+            let b = load(Path::new(arg(1)?))?;
+            println!(
+                "{}",
+                describe(&b, args.get(2).map(|n| n.parse()).transpose()?.unwrap_or(0))?
+            );
+            Ok(())
+        }
+        "export" | "preview" => {
+            let b = load(Path::new(arg(1)?))?;
+            let doc: Value = serde_json::from_slice(&fs::read(arg(2)?)?)?;
+            if let Some(id) = doc["source"]["id"].as_str() {
+                ensure!(id == fingerprint(&b), "工程来源指纹不匹配")
+            }
+            let mut f = Face::parse(&b, doc["source"]["index"].as_u64().unwrap_or(0) as u32)?;
+            let params: Params = serde_json::from_value(doc.get("params").unwrap_or(&doc).clone())?;
+            params.apply(&mut f)?;
+            let rb = args.get(4).map(|p| load(Path::new(p))).transpose()?;
+            if params.mix > 0. {
+                let data = rb.as_ref().context("请提供参考字体路径")?;
+                if let Some(id) = doc["reference"]["id"].as_str() {
+                    ensure!(id == fingerprint(data), "参考字体不匹配")
+                }
+            }
+            let r = rb
+                .as_ref()
+                .map(|a| Face::parse(a, doc["reference"]["index"].as_u64().unwrap_or(0) as u32))
+                .transpose()?;
+            if arg(0)? == "preview" {
+                println!("{}", preview(&f, &params, r.as_ref(), arg(3)?)?);
+                return Ok(());
+            }
+            let path = Path::new(arg(3)?);
+            let typ = if path.to_string_lossy().to_lowercase().ends_with(".vf.ttf") {
+                "variable".into()
+            } else {
+                ext(path)
+            };
+            let data = export(
+                &f,
+                &params,
+                r.as_ref(),
+                doc["name"].as_str().unwrap_or("GlyphBend Custom"),
+                &typ,
+                || false,
+            )?;
+            write_new(path, &data)?;
+            println!("{} bytes", data.len());
+            Ok(())
+        }
+        _ => {
+            println!("GlyphBend | --serve | inspect FONT [INDEX] | preview FONT PROJECT TEXT [REFERENCE] | export FONT PROJECT OUTPUT.ttf|.woff|.vf.ttf|.woff2|.otf [REFERENCE]");
+            Ok(())
+        }
+    }
+}
+fn main() {
+    #[cfg(windows)]
+    if env::args().len() > 1 {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn AttachConsole(pid: u32) -> i32;
+        }
+        unsafe {
+            AttachConsole(u32::MAX);
+        }
+    }
+    if let Err(e) = run() {
+        eprintln!("{e:#}");
+        std::process::exit(1)
+    }
+}

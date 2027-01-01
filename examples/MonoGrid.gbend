@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "GB MonoGrid",
+  "source": {
+    "id": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda",
+    "index": 0,
+    "filename": "JetBrains Mono.ttf",
+    "name": "JetBrains Mono"
+  },
+  "reference": null,
+  "params": {
+    "width": 96,
+    "axes": {
+      "wght": 560
+    },
+    "tracking": 20
+  },
+  "text": "let n = 42;",
+  "choice": "l",
+  "zoom": 1,
+  "scene": 0,
+  "dark": true
+}

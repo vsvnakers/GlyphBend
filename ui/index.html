@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>GlyphBend · 字塑</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="icon" href="glyphbend.ico" type="image/x-icon" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <img src="glyphbend.svg" width="36" height="36" alt="" />GlyphBend
+      </div>
+      <div class="project">
+        <i data-i="file"></i><input id="title" aria-label="工程名称" value="Forma 01" maxlength="55" /><b
+          id="dirty"
+          hidden
+          >●</b
+        >
+      </div>
+      <div class="toolbar">
+        <button id="help" data-i="help" title="快速上手与快捷键"></button
+        ><button id="undo" title="撤销 Ctrl+Z" data-i="undo"></button
+        ><button id="redo" title="重做 Ctrl+Y" data-i="redo"></button><span class="divider"></span
+        ><button id="open" data-i="folder">打开</button><button id="save" data-i="save">保存</button
+        ><button class="primary" id="export" data-i="export">导出字体</button>
+      </div>
+    </header>
+    <main>
+      <aside class="library">
+        <div class="libtop">
+          <div class="row">
+            <h2>字体库</h2>
+            <button id="discover" class="link" data-i="blend" title="按草稿特征匹配字体">找相似</button
+            ><button id="add" title="导入本地字体" data-i="plus"></button>
+          </div>
+          <div class="search">
+            <i data-i="search"></i
+            ><input id="filter" placeholder="搜索字体或文件名" aria-label="搜索字体" />
+          </div>
+          <div class="seg" id="libtabs">
+            <button class="on">精选</button><button>本机</button><button>导入</button>
+          </div>
+        </div>
+        <div class="scroll" id="list"></div>
+        <div class="footbox">
+          <button id="import" data-i="import">导入字体</button>
+          <p>TTF · OTF · TTC · WOFF / 2</p>
+        </div>
+      </aside>
+      <section id="work">
+        <nav>
+          <div id="modes">
+            <button class="on" data-i="type">排版预览</button><button data-i="pen">字形编辑</button
+            ><button data-i="blend">风格融合</button>
+          </div>
+          <div class="tools">
+            <button id="compare" title="原稿对照" data-i="compare"></button
+            ><button id="grid" title="显示辅助线" class="active" data-i="grid"></button
+            ><button id="theme" title="切换画布明暗" data-i="moon"></button>
+          </div>
+        </nav>
+        <div id="canvas" class="gridded">
+          <div class="stagebar">
+            <select id="scene" aria-label="预览场景">
+              <option>自由排版</option>
+              <option>海报标题</option>
+              <option>正文段落</option>
+              <option>中英混排</option>
+              <option>代码编辑器</option>
+              <option>移动界面</option>
+              <option>网页界面</option>
+              <option>标志设计</option></select
+            ><span id="sizeLabel"></span>
+            <div class="zoom">
+              <button id="smaller" data-i="minus"></button><button id="fit">适应</button
+              ><button id="larger" data-i="plus"></button>
+            </div>
+          </div>
+          <div id="stage"><svg id="paper" xmlns="http://www.w3.org/2000/svg"></svg></div>
+          <div id="stagefoot">
+            <span id="caption"></span
+            ><button id="proof" title="用导出后的真实字体查看不同字号">多字号试排</button
+            ><button id="compareMode" hidden>切换为叠加</button
+            ><button id="svg" data-i="export">SVG</button>
+          </div>
+        </div>
+        <div id="textbar">
+          <i data-i="type"></i
+          ><textarea
+            id="sample"
+            rows="1"
+            maxlength="512"
+            spellcheck="false"
+            aria-label="预览文字"
+            placeholder="输入文字，实时预览…"
+          >
+Forma</textarea
+          ><button id="random" title="切换示例文字" data-i="shuffle"></button>
+        </div>
+        <section id="glyphs">
+          <div class="row">
+            <h3>字形速览</h3>
+            <span id="unicode"></span>
+            <div class="tools">
+              <button id="prev" data-i="left" title="上一组"></button
+              ><button id="next" data-i="right" title="下一组"></button>
+            </div>
+          </div>
+          <div id="strip"></div>
+        </section>
+      </section>
+      <aside class="settings">
+        <div class="scroll" id="controls">
+          <div class="source">
+            <div class="row">
+              <label>当前字体</label><button id="details" title="查看字体详情" data-i="info"></button>
+            </div>
+            <div class="row"><strong id="family">载入字体…</strong><small id="format"></small></div>
+            <select id="face" aria-label="集合字体" hidden></select>
+            <div class="row" id="meta"></div>
+          </div>
+          <div id="modeBox"></div>
+          <section class="box">
+            <div class="row">
+              <h3>设计参数</h3>
+              <button class="link" id="reset" data-i="reset">重置</button>
+            </div>
+            <div id="controlsList"></div>
+          </section>
+          <details class="box" id="advanced">
+            <summary>进阶调节</summary>
+            <div id="more"></div>
+          </details>
+          <details class="box">
+            <summary>字距对与分组</summary>
+            <div id="spacing"></div>
+          </details>
+          <details class="box">
+            <summary>参数预设</summary>
+            <div id="presets"></div>
+          </details>
+        </div>
+        <div class="assist"><button id="suggest" data-i="spark">设计助手</button></div>
+      </aside>
+    </main>
+    <footer>
+      <span id="state">启动中…</span><span id="warning"></span><span id="history"></span
+      ><span class="version">GlyphBend　/　{{VERSION}}</span>
+    </footer>
+    <input type="file" id="files" accept=".ttf,.otf,.ttc,.woff,.woff2,.gbend,.json" hidden />
+    <dialog id="modal">
+      <div class="row">
+        <h2 id="modalTitle"></h2>
+        <button id="close" data-i="x" title="关闭"></button>
+      </div>
+      <div id="modalBody"></div>
+    </dialog>
+    <div id="notice" role="status" hidden></div>
+    <script src="app.js"></script>
+  </body>
+</html>

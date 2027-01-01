@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.ttf binary
+*.woff binary
+*.png binary
+*.ico binary
+*.gbend text eol=lf
