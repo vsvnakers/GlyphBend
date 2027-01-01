@@ -1,4 +1,4 @@
-"""生成本地内部体验包。只读取仓库中的开放字体样本，不收集本机字体。"""
+"""生成 Windows 发行包。只读取仓库中的开放字体样本，不收集本机字体。"""
 from pathlib import Path
 import json
 import hashlib
@@ -10,10 +10,13 @@ import zipfile
 
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
-out = root / 'out' / 'GlyphBend'
+version = tomllib.loads((root / 'Cargo.toml').read_text('utf8'))['package']['version']
+out = root / 'out' / f'v{version}' / 'GlyphBend'
 out.mkdir(parents=True, exist_ok=True)
 app=out/'GlyphBend.exe'
 shutil.copy2('target/release/GlyphBend.exe',app)
+if subprocess.check_output([app, '--version']).decode().strip() != f'GlyphBend {version}':
+    raise RuntimeError('程序与 Cargo.toml 版本不一致，请重新构建')
 licenses = out/'licenses'
 licenses.mkdir(exist_ok=True)
 for file in Path('samples').glob('*/OFL.txt'):
@@ -52,7 +55,7 @@ for name, family in [('InkMotion','zcoolkuaile'),('Editorial','fraunces'),('Mono
         tmp.replace(output)
     shutil.copy2(Path('samples')/family/'OFL.txt',out/'fonts'/('GB-'+name+'-OFL.txt'))
 
-(out/'使用说明.txt').write_text("""GlyphBend 字塑  |  Windows x64  ·  开发体验版
+(out/'使用说明.txt').write_text(f"""GlyphBend 字塑  |  Windows x64  ·  v{version}
 
 1. 解压后双击 GlyphBend.exe。使用本机 Edge 或 Chrome 的独立窗口，无需登录。
 2. 将 examples 文件夹中的 .gbend 工程拖入窗口。InkMotion 为中文，Editorial 为英文标题，MonoGrid 为等宽代码。
@@ -60,13 +63,13 @@ for name, family in [('InkMotion','zcoolkuaile'),('Editorial','fraunces'),('Mono
 4. 双击下方字形卡片进入节点编辑。左侧“找相似”按当前样本搜索本机字体。右上角问号可查看快捷键。
 5. Ctrl+S 保存工程，Ctrl+O 打开，Ctrl+E 导出。保存文件位于浏览器下载目录。请保留导入的原始字体。
 6. fonts 中有三个由示例工程导出的 TTF 示例和各自的 OFL 许可，可直接双击预览，不必安装。
-7. 核心功能离线运行。扩展 WOFF2 需 Python 3 和 Brotli，本机构建已包含 FontTools。关闭窗口后服务在闲置约四分钟后退出。
+7. 核心功能离线运行。扩展 WOFF2 需 Python 3 和 Brotli。发行包内置 FontTools。关闭窗口后服务在闲置约四分钟后退出。
 8. 如第一次未加载，刷新或重新打开。可在当前目录 PowerShell 运行 .\\GlyphBend.exe --serve | Out-Host 并用 Edge 打开显示的本机链接。
 
 此版本适合横排展示字体。高级连字、复杂排版、提示指令、原有可变轴和竖排信息不会保留。笔画和轮廓变换需人工检查。
 选择本机或商业字体时请先确认许可。不要将不允许再分发的原始字体或变体对外分享。
 """,encoding='utf-8-sig')
-outzip=out.parent/'GlyphBend-Windows-x64.zip'
+outzip=out.parent/f'GlyphBend-v{version}-Windows-x64.zip'
 with zipfile.ZipFile(outzip,'w',zipfile.ZIP_DEFLATED) as z:
     for f in sorted(out.rglob('*')):
         if f.is_file() and (f==app or f.name=='使用说明.txt' or f.relative_to(out).parts[0] in ('examples','fonts','licenses')):
@@ -74,4 +77,6 @@ with zipfile.ZipFile(outzip,'w',zipfile.ZIP_DEFLATED) as z:
 with zipfile.ZipFile(outzip) as z:
     assert z.testzip() is None
     assert z.read('GlyphBend/GlyphBend.exe')==app.read_bytes()
-print(outzip, outzip.stat().st_size, hashlib.sha256(app.read_bytes()).hexdigest())
+digest = hashlib.sha256(outzip.read_bytes()).hexdigest()
+outzip.with_suffix('.zip.sha256').write_text(f'{digest}  {outzip.name}\n', encoding='ascii', newline='\n')
+print(outzip, outzip.stat().st_size, digest)

@@ -1,0 +1,47 @@
+name: Publish Windows release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: "startsWith(github.event.head_commit.message, 'release: v')"
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify release version and notes
+        shell: pwsh
+        run: |
+          $version = (Get-Content Cargo.toml | Select-String '^version = "([0-9]+\.[0-9]+\.[0-9]+)"$').Matches[0].Groups[1].Value
+          if ((git log -1 --format=%s) -cne "release: v$version") { throw 'Release version mismatch' }
+          if (!(Test-Path "docs/releases/v$version.md")) { throw 'Missing release notes' }
+          "TAG=v$version" >> $env:GITHUB_ENV
+      - name: Prepare optional WOFF2 support
+        run: python -m pip install fonttools==4.62.1 brotli
+      - run: python tools/build_bridge.py
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - name: Verify all 45 font exports
+        run: python tests/roundtrip.py
+      - name: Package the executable, examples and licenses
+        run: python tools/package_local.py
+      - name: Publish tested archive and SHA-256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $zip = "out/$env:TAG/GlyphBend-$env:TAG-Windows-x64.zip"
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne (Get-Content "$zip.sha256").Split(' ')[0]) { throw 'Checksum mismatch' }
+          gh release create $env:TAG $zip "$zip.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "GlyphBend $env:TAG" --notes-file "docs/releases/$env:TAG.md"

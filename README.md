@@ -6,7 +6,7 @@
 
 ## Try it
 
-Build the Windows executable, then double-click **GlyphBend.exe**. The editor uses a dedicated Edge or Chrome app window. The Rust process listens on a random loopback port and exits after several minutes without a client. Font processing stays on the machine.
+Download the Windows x64 ZIP from [Releases](https://github.com/vsvnakers/GlyphBend/releases), extract it, and double-click **GlyphBend.exe**. You can also [build from source](#build). The editor uses a dedicated Edge or Chrome app window. The Rust process listens on a random loopback port and exits after several minutes without a client. Font processing stays on the machine.
 
 1. Drag [InkMotion.gbend](examples/InkMotion.gbend) into the editor for a Chinese display face. Try [Editorial.gbend](examples/Editorial.gbend) for a variable serif or [MonoGrid.gbend](examples/MonoGrid.gbend) for code.
 2. Type into the field below the canvas. Drag a slider or enter a number. Double-click a parameter row to reset it. Press **C** to compare, **G** for guides, and **Ctrl+0** to fit.
@@ -24,7 +24,7 @@ Build the Windows executable, then double-click **GlyphBend.exe**. The editor us
 | Output | Static TTF, CFF OTF, WOFF, optional WOFF2, a new single-axis variable TTF, three separate static weight variants, SVG outlines, presets and projects. |
 | Assistance | Local keyword rules and image density estimates. No generative model or cloud service is included. |
 
-This is a development build for **horizontal display type**. The writer preserves glyph order and the character map, expands components, reconstructs horizontal metrics and drops hint programs, original variation data, advanced layout and vertical tables. Cubic outlines go through a quadratic approximation. The editor's outline view does not perform complex shaping. Color fonts and bitmap-only designs have limited or no support. Check language coverage, collisions, licensing, naming and application compatibility before distribution.
+GlyphBend targets **horizontal display type**. The writer preserves glyph order and the character map, expands components, reconstructs horizontal metrics and drops hint programs, original variation data, advanced layout and vertical tables. Cubic outlines go through a quadratic approximation. The editor's outline view does not perform complex shaping. Color fonts and bitmap-only designs have limited or no support. Check language coverage, collisions, licensing, naming and application compatibility before distribution.
 
 The [nine bundled font families](samples/README.md) include their upstream OFL notices. Installed or imported fonts retain their own licensing conditions. Access to a local font does not establish permission to modify or redistribute it.
 
@@ -70,4 +70,4 @@ node tests/ui.mjs
 
 The format suite requires FontTools and the WOFF2 bridge. The UI test uses Node 24 and an isolated headless Edge process. Set `GB_CHROME` to override the browser executable.
 
-Development takes place on `dev`. Commits are written in English. See the [Chinese development notes](docs/implementation.zh-CN.md) and [roadmap](docs/development-plan.zh-CN.md) for measurements and remaining work.
+Development takes place on `dev`. Commits are written in English. See the [Chinese development notes](docs/implementation.zh-CN.md) and [roadmap](https://github.com/vsvnakers/GlyphBend/blob/dev/docs/development-plan.zh-CN.md) for measurements and remaining work.

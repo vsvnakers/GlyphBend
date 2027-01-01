@@ -120,6 +120,8 @@ try {
   for (let i = 0; i < 10 && !(await ev("document.title.includes('GlyphBend')")); i++) await wait(300);
   if (!(await ev("document.title.includes('GlyphBend')"))) throw Error('Edge first load failed');
   await ready();
+  const version = (await fs.readFile('Cargo.toml', 'utf8')).match(/^version = "([^"]+)"/m)[1];
+  assert.equal(await ev("document.querySelector('.version').textContent.split('/').pop().trim()"), version);
   await ev("document.querySelector('.brand img').decode()");
   for (const asset of ['glyphbend.svg', 'glyphbend.ico']) {
     const res = await fetch(new URL(asset, url));

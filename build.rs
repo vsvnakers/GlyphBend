@@ -30,14 +30,31 @@ fn resource_compiler() -> PathBuf {
 }
 
 fn main() {
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    println!("cargo:rerun-if-changed=ui/index.html");
+    let html = std::fs::read_to_string("ui/index.html").unwrap();
+    std::fs::write(
+        out.join("index.html"),
+        html.replace("{{VERSION}}", env!("CARGO_PKG_VERSION")),
+    )
+    .unwrap();
     if std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
         println!("cargo:rerun-if-env-changed=RC");
         println!("cargo:rerun-if-env-changed=WindowsSdkDir");
         println!("cargo:rerun-if-changed=assets/glyphbend.ico");
         println!("cargo:rerun-if-changed=assets/glyphbend.rc");
-        let res = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("glyphbend.res");
+        let res = out.join("glyphbend.res");
         let status = Command::new(resource_compiler())
-            .args(["/nologo", "/fo"])
+            .args([
+                "/nologo",
+                "/d",
+                concat!("GB_MAJOR=", env!("CARGO_PKG_VERSION_MAJOR")),
+                "/d",
+                concat!("GB_MINOR=", env!("CARGO_PKG_VERSION_MINOR")),
+                "/d",
+                concat!("GB_PATCH=", env!("CARGO_PKG_VERSION_PATCH")),
+                "/fo",
+            ])
             .arg(&res)
             .arg("assets/glyphbend.rc")
             .status()
@@ -48,7 +65,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=target/codec.pyz");
     println!("cargo:rerun-if-changed=tools/bridge.py");
-    let dest = std::path::Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("codec.pyz");
+    let dest = out.join("codec.pyz");
     let source = std::path::Path::new("target/codec.pyz");
     if source.exists() {
         std::fs::copy(source, dest).unwrap();

@@ -92,7 +92,7 @@ impl App {
             "" => {
                 return Ok((
                     "text/html; charset=utf-8",
-                    include_bytes!("../ui/index.html").to_vec(),
+                    include_bytes!(concat!(env!("OUT_DIR"), "/index.html")).to_vec(),
                 ))
             }
             "app.js" => {
@@ -424,6 +424,10 @@ fn run() -> Result<()> {
     }
     let arg = |i: usize| args.get(i).map(|a| a.as_str()).context("缺少命令参数");
     match arg(0)? {
+        "--version" | "-V" => {
+            println!("GlyphBend {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         "--serve" => serve(false),
         "inspect" => {
             let b = load(Path::new(arg(1)?))?;
