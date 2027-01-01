@@ -1,0 +1,137 @@
+use glyphbend::*;
+use ttf_parser::{Face, Tag};
+const LATIN: &[u8] = include_bytes!("../samples/dmserifdisplay/sample.ttf");
+const CJK: &[u8] = include_bytes!("../samples/zcoolkuaile/sample.ttf");
+const VARIABLE: &[u8] = include_bytes!("../samples/inter/sample.ttf");
+
+#[test]
+fn width_slant_and_replay() {
+    let f = Face::parse(LATIN, 0).unwrap();
+    let a = f.glyph_index('A').unwrap();
+    let before = glyph(&f, a, None, &Params::default(), None).unwrap();
+    let s: Params = serde_json::from_str(r#"{"width":95,"slant":6}"#).unwrap();
+    let gl = glyph(&f, a, None, &s, None).unwrap();
+    assert_eq!(gl.advance, (before.advance as f32 * 0.95).round() as i32);
+    for (p, q) in before
+        .contours
+        .iter()
+        .flatten()
+        .zip(gl.contours.iter().flatten())
+    {
+        assert!((p[0] * 0.95 + p[1] * 6f32.to_radians().tan() - q[0]).abs() < 1.1);
+        assert_eq!(p[1], q[1]);
+    }
+    let again: Params = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(
+        gl.contours,
+        glyph(&f, a, None, &again, None).unwrap().contours
+    );
+}
+#[test]
+fn default_round_trip_and_missing() {
+    for data in [LATIN, CJK, VARIABLE] {
+        let f = Face::parse(data, 0).unwrap();
+        let s = Params::default();
+        let b = export(&f, &s, None, "Review Family", "ttf", || false).unwrap();
+        let out = Face::parse(&b, 0).unwrap();
+        assert_eq!(f.number_of_glyphs(), out.number_of_glyphs());
+        assert_eq!(face_name(&out), "Review Family");
+        for c in "字塑AaéÀ 123".chars() {
+            let id = f.glyph_index(c);
+            assert_eq!(id, out.glyph_index(c));
+            if let Some(i) = id {
+                assert_eq!(f.glyph_hor_advance(i), out.glyph_hor_advance(i));
+                let src = glyph(&f, i, Some(c), &s, None).unwrap();
+                let dst = glyph(&out, i, Some(c), &s, None).unwrap();
+                assert_eq!(src.bounds, dst.bounds);
+            }
+        }
+        assert!(preview(&out, &s, None, "\u{10ffff}").unwrap()["\u{10ffff}"].is_null())
+    }
+}
+#[test]
+fn axis_and_web_roundtrip() {
+    let f = Face::parse(LATIN, 0).unwrap();
+    let s = Params::default();
+    let web = export(&f, &s, None, "Sample Web", "woff", || false).unwrap();
+    let sfnt = decode(web).unwrap();
+    assert_eq!(
+        Face::parse(&sfnt, 0).unwrap().number_of_glyphs(),
+        f.number_of_glyphs()
+    );
+    let data = export(&f, &s, None, "Sample Flex", "variable", || false).unwrap();
+    let mut v = Face::parse(&data, 0).unwrap();
+    let g = v.glyph_index('H').unwrap();
+    let mut xs = vec![];
+    for w in [75., 100., 125.] {
+        v.set_variation(Tag::from_bytes(b"wdth"), w).unwrap();
+        xs.push(v.glyph_bounding_box(g).unwrap().x_max)
+    }
+    assert!(xs[0] < xs[1] && xs[1] < xs[2]);
+}
+#[test]
+fn node_script_and_spacing() {
+    let f = Face::parse(CJK, 0).unwrap();
+    let mut s = Params::default();
+    let id = f.glyph_index('字').unwrap();
+    let base = glyph(&f, id, Some('字'), &s, None).unwrap();
+    s.scripts.insert("han".into(), [80., 100., 0., 0.]);
+    let shrunk = glyph(&f, id, Some('字'), &s, None).unwrap();
+    assert!(shrunk.advance < base.advance);
+    s.local.insert(id.0, [100., 100., 0., 0.]);
+    s.edits.entry(id.0).or_default().insert(0, [20., 0.]);
+    let changed = glyph(&f, id, Some('字'), &s, None).unwrap();
+    assert_eq!(changed.advance, base.advance);
+    assert_eq!(changed.contours[0][0][0], base.contours[0][0][0] + 20.);
+    s.pairs.insert("字塑".into(), -30.);
+    let bytes = export(&f, &s, None, "Chinese Test", "ttf", || false).unwrap();
+    let f = Face::parse(&bytes, 0).unwrap();
+    assert!(
+        f.tables()
+            .kern
+            .unwrap()
+            .subtables
+            .into_iter()
+            .next()
+            .unwrap()
+            .glyphs_kerning(id, f.glyph_index('塑').unwrap())
+            .unwrap()
+            < 0
+    )
+}
+#[test]
+fn guarded_failure_paths() {
+    let f = Face::parse(LATIN, 0).unwrap();
+    let s = Params::default();
+    assert!(export(&f, &s, None, "Canceled", "ttf", || true).is_err());
+    assert!(export(&f, &s, None, &face_name(&f), "ttf", || false).is_err());
+    assert!(decode(b"wOFF-invalid".to_vec()).is_err());
+    assert!(describe(&[0; 9], 0).is_err());
+    assert!(describe(LATIN, 3).is_err());
+    let mut bad = Params {
+        width: -1.,
+        ..Params::default()
+    };
+    let mut f = f;
+    assert!(bad.apply(&mut f).is_err());
+    bad.width = 100.;
+    bad.axes.insert("nope".into(), 3.);
+    assert!(bad.apply(&mut f).is_err());
+    let target = std::env::temp_dir().join(format!("gb-{}-write-test", std::process::id()));
+    write_new(&target, b"original").unwrap();
+    assert!(write_new(&target, b"change").is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"original");
+    std::fs::remove_file(target).unwrap();
+}
+#[test]
+fn shape_matches_are_ranked() {
+    let f = Face::parse(LATIN, 0).unwrap();
+    let other = Face::parse(VARIABLE, 0).unwrap();
+    let s = Params::default();
+    let target = matching::Target::new(&f, &s, "AgHijk023").unwrap();
+    assert!(target.score(&f).unwrap().0 < target.score(&other).unwrap().0);
+    let mut s = s;
+    s.mix = 50.;
+    let id = f.glyph_index('O').unwrap();
+    assert!(glyph(&f, id, Some('O'), &s, Some(&f)).unwrap().mixed);
+}
