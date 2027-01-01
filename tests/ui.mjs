@@ -281,10 +281,17 @@ try {
     $('consent').click(); $('outputFormat').value='family';
     const task=$('make').onclick(); $('abort').click(); await task;
     const stopped=$('progress').textContent.includes('已取消')&&!$('make').disabled;
-    await $('make').onclick();
-    return [stopped,$('progress').querySelectorAll('button').length,$('err')?.textContent||''];
+    const request=api,weights=[];
+    try{
+      api=(route,body,binary)=>{
+        if(route==='export')weights.push(body.params.axes.wght);
+        return request(route,body,binary)
+      };
+      await $('make').onclick();
+    }finally{api=request}
+    return [stopped,$('progress').querySelectorAll('button').length,$('err')?.textContent||'',weights];
   })()`);
-  assert.deepEqual(retry, [true, 3, '']);
+  assert.deepEqual(retry, [true, 3, '', [300, 400, 700]]);
   await ev("$('modal').close();$('preferences').click();$('night').click()");
   await ev(
     `document.querySelector('#bindings input').dispatchEvent(new KeyboardEvent('keydown',{key:'m',ctrlKey:true}));$('prefsDone').onclick()`,
@@ -307,6 +314,98 @@ try {
     `inspectSample('AA!',{A:{bounds:[0,0,100,100],advance:50,contours:[[[0,0],[100,100],[100,0],[0,100]]]}})`,
   );
   for (const term of ['相碰', '自交', '缺字']) assert(warning.includes(term), warning);
+  // 从单字模式试排，再验证所有应用场景和画布检查。
+  await size(1440, 900);
+  await ev('record(true);choose(fonts[1])');
+  await ready();
+  await ev("$('sample').value='ABCDEFGHIJKLMNOP';sel='A';setMode(1)");
+  await ready();
+  await ev("$('proof').onclick()");
+  assert(
+    await ev("Array.from($('proofBox').children).every(row=>row.lastChild.textContent==='ABCDEFGHIJKLMNOP')"),
+  );
+  for (let i = 1; i <= 4; i++) {
+    await ev("document.querySelector('.proofTabs').children[" + i + '].click()');
+    assert(
+      await ev(
+        "!$('proofScene').hidden && $('proofScene').querySelector('strong').textContent==='ABCDEFGHIJKLMNOP'",
+      ),
+    );
+  }
+  await ev("document.querySelector('.proofTabs').children[2].click()");
+  assert(
+    await ev(
+      "(()=>{let e=document.querySelector('.sceneSize input');e.value=64;e.oninput();return $('proofScene').querySelector('strong').style.fontSize==='64px'})()",
+    ),
+  );
+  await shot('scenes');
+  await ev("$('modal').close();setMode(0);$('sample').value='AVATAR';params.pairs.AV=-400;change()");
+  await ready();
+  assert.equal(await ev('renderedGaps.AV'), -113);
+  const measured = await ev(`(async()=>{
+    let result=[];
+    for(const pairs of [{},{AV:-27}]){
+      const blob=await api('export',{...query({...def(),pairs}),name:'GB Check Pair',format:'ttf'},true);
+      const face=await new FontFace('Pair'+result.length,await blob.arrayBuffer()).load();
+      document.fonts.add(face);
+      const ctx=document.createElement('canvas').getContext('2d');
+      ctx.font='1000px '+face.family;ctx.fontKerning='none';
+      const plain=ctx.measureText('AV').width;
+      ctx.fontKerning='normal';result.push(Math.round(ctx.measureText('AV').width-plain));
+      document.fonts.delete(face);
+    }return result;
+  })()`);
+  console.log('Edge AV advance deltas', measured);
+  assert.deepEqual(measured, [-113, -27]);
+  await ev("$('issues').click()");
+  assert(await ev("!!$('paper').querySelector('g[fill=\"#ec4133\"]')"));
+  await shot('diagnostics');
+  await ev(
+    "$('issues').click();params.pairs={};$('sample').value='A'+Array.from({length:511},(_,i)=>String.fromCodePoint(0x4e00+i)).join('');offset=512;refresh()",
+  );
+  await ready();
+  assert(await ev('Object.keys(glyphs).length>512'));
+  await ev("$('sample').value='ABCDEFGHIJKLMNOPQR';page=0;offset=0;refresh()");
+  await ready();
+  await ev('offset=Math.floor(25/pageCapacity)*pageCapacity;refresh()');
+  await ready();
+  const lastOffset = await ev('offset-pageCapacity');
+  await ev('step(-1)');
+  await ready();
+  assert.equal(await ev('offset'), lastOffset);
+  await ev(
+    "record(true);$('star').click();$('favoriteGroup').value='标题';$('favoriteTags').value='现代, 字塑';$('keepStar').onclick()",
+  );
+  await ev("$('libtabs').lastElementChild.click();$('filter').value='现代';library()");
+  assert.equal(await ev("$('list').querySelectorAll('.fontitem').length"), 1);
+  await ev(
+    "$('libtabs').firstElementChild.click();$('sample').value='Forma AVATAR';setMode(2);choose(fonts[3],0,true)",
+  );
+  await ready();
+  const prior = await ev('JSON.stringify(params)');
+  await ev('match()');
+  assert(await ev("$('modal').open&&$('modalBody').textContent.includes('几何误差')"));
+  assert.equal(await ev("document.querySelectorAll('#fitPreview svg:has(path)').length"), 3);
+  await shot('fit');
+  await ev("$('peek').click();$('modal').close()");
+  await wait(130);
+  await ready();
+  assert.equal(await ev('JSON.stringify(params)'), prior);
+  await ev('match()');
+  await ev("$('use').click()");
+  await ready();
+  assert.notEqual(await ev('JSON.stringify(params)'), prior);
+  await ev('undo(-1)');
+  await ready();
+  assert.equal(await ev('JSON.stringify(params)'), prior);
+  await ev('params.width=92;record(true);recentProjects()');
+  await ev("$('checkpoint').onclick()");
+  assert(await ev("$('modalTitle').textContent==='历史版本'"));
+  await ev("params.width=114;record(true);$('recentList').firstChild.firstChild.onclick()");
+  await ready();
+  assert(await ev("params.width===92&&!$('dirty').hidden"));
+  await ev('record(true)');
+  console.log('GPOS / scenes / full text / pagination / favorite tags / fitting / snapshots passed');
   // 用真实刷新覆盖启动时默认字体覆盖草稿、取消定位后自动保存失效的问题。
   await ev(
     "sessionStorage.setItem('draft', JSON.stringify({key:newKey('draft'),doc:{...project(),source:{filename:'missing.ttf',id:'missing',index:0}}}))",
@@ -316,7 +415,7 @@ try {
   await ready();
   assert(
     await ev(
-      "!!$('relink')&&prefs.keys.save==='Ctrl+M'&&document.documentElement.classList.contains('night')",
+      "favorites[0].group==='标题'&&!!$('relink')&&prefs.keys.save==='Ctrl+M'&&document.documentElement.classList.contains('night')",
     ),
   );
   await ev("$('modal').close();params.width=88;change()");

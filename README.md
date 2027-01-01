@@ -16,6 +16,12 @@ Download the Windows x64 ZIP from [Releases](https://github.com/vsvnakers/GlyphB
 
 ### On the development branch
 
+- Select a reference from the local results, then use the matching command in the blend panel. Compare the current design, proposed geometry and reference at the same scale. The reported change measures geometric error over the sampled glyphs. Inspect fine details before applying. Undo restores the previous parameters.
+- Use the star beside the font library to group and tag favorites. Use the canvas warning button to highlight possible issues. Proof the generated TTF at several sizes or in web, poster, phone and code layouts.
+- Save a checkpoint in Recent Projects. A new save also archives the previous recent snapshot when it changes. The local timeline retains 24 snapshots in total. Recovering one opens an unsaved copy.
+- Local search reuses a disk index of installed font features, including sampled characters. Clear it from settings. Original font binaries stay outside the index.
+- The optional Windows host uses WinForms and WebView2. Enable it in settings or start with `--native`. It requires the WebView2 runtime and the x64 loader plus managed Core and WinForms controls under `%ProgramFiles%\GlyphBend\WebView2` or the supported Office Power Query installation. The app falls back to a separate browser window if the host fails to initialize. Building the host requires the .NET Framework x64 compiler. No Microsoft controls are redistributed.
+
 - Press **Ctrl+Shift+O** to recover drafts and open recent projects. The app keeps drafts, up to ten recent project snapshots and preferences under %LOCALAPPDATA%\GlyphBend. These include sample text and font identifiers. Remove private records from the list when finished.
 - Saving a project opens a file picker where supported. If the app requests a download instead, verify the file before confirming. Keep the source and any reference font available for recovery.
 - Drop two to four fonts together to compare them, or press **Ctrl+Shift+C**. Change shortcuts and the interface theme in settings.
@@ -28,10 +34,12 @@ Download the Windows x64 ZIP from [Releases](https://github.com/vsvnakers/GlyphB
 | Input | TTF, OTF, TTC face selection, WOFF and optional WOFF2. Existing variation axes can be instantiated. |
 | Editing | Width, height, slant, tracking, geometric weight, contrast, rounding, center and flare adjustments. Per-script transforms, glyph overrides, quadratic points, handles and manual kerning pairs. |
 | Reference | Search included and installed fonts by shared glyph features. Fit proportions, or interpolate compatible outlines at your own discretion. Review each result before use. |
-| Output | Static TTF, CFF OTF, WOFF, optional WOFF2, a new single-axis variable TTF, three separate static weight variants, SVG outlines, presets and projects. |
+| Output | Static TTF, CFF OTF, WOFF, optional WOFF2, a new single-axis variable TTF, a Light/Regular/Bold family with shared typographic naming and separate weight files, SVG outlines, presets and projects. |
 | Assistance | Local keyword rules and image density estimates. No generative model or cloud service is included. |
 
-GlyphBend targets **horizontal display type**. The writer preserves glyph order and the character map, expands components, reconstructs horizontal metrics and drops hint programs, original variation data, advanced layout and vertical tables. Cubic outlines go through a quadratic approximation. The editor's outline view does not perform complex shaping. Color fonts and bitmap-only designs have limited or no support. Check language coverage, collisions, licensing, naming and application compatibility before distribution.
+GlyphBend targets **horizontal display type**. Static family export uses the source weight axis at 300, 400 and 700 if it covers that span. Other sources use geometric weight changes. Preview and export support common horizontal kerning from PairPos formats 1 and 2 (first glyph XAdvance with optional variation deltas). Manual pair values override those adjustments. Script-specific positioning, mark filtering, contextual positioning and variation of kerning along the newly generated width axis are outside this subset.
+
+The writer preserves glyph order and the character map, expands components, reconstructs horizontal metrics and drops hint programs, original variation data, advanced layout and vertical tables. Cubic outlines go through a quadratic approximation. The editor's outline view does not perform complex shaping. Color fonts and bitmap-only designs have limited or no support. Check language coverage, collisions, licensing, naming and application compatibility before distribution.
 
 The [nine bundled font families](samples/README.md) include their upstream OFL notices. Installed or imported fonts retain their own licensing conditions. Access to a local font does not establish permission to modify or redistribute it.
 
@@ -71,6 +79,8 @@ cargo fmt --check
 cargo clippy --release --all-targets -- -D warnings
 cargo test --release --locked
 python tests/roundtrip.py
+python tests/quality.py
+python tests/workflow.py
 python tests/latency.py
 node tests/ui.mjs
 ```

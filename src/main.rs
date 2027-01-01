@@ -51,10 +51,10 @@ struct App {
     files: Vec<PathBuf>,
     fonts: Mutex<Fonts>,
     workspace: Mutex<workspace::Workspace>,
-    index: Mutex<matching::Index>,
+    index: Mutex<Option<matching::Index>>,
     preview: Mutex<PreviewCache>,
     started: std::sync::atomic::AtomicBool,
-    cancel: AtomicUsize,
+    jobs: Mutex<std::collections::HashMap<String, Arc<AtomicUsize>>>,
     busy: AtomicUsize,
 }
 fn system() -> Vec<PathBuf> {
@@ -150,10 +150,6 @@ impl App {
                 ))
             }
             "ping" => return j(json!(true)),
-            "cancel" => {
-                self.cancel.fetch_add(1, Ordering::Relaxed);
-                return j(json!(true));
-            }
             "fonts" => {
                 self.started.store(true, Ordering::Release);
                 return j(
@@ -164,7 +160,23 @@ impl App {
             _ => (),
         }
         let v: Value = serde_json::from_slice(&body)?;
+        let job = v["job"].as_str().unwrap_or("");
+        ensure!(job.len() <= 80, "任务编号过长");
+        if matches!(path, "progress" | "cancel") {
+            ensure!(!job.is_empty(), "缺少任务编号");
+            let jobs = self.jobs.lock().unwrap();
+            if let Some(flag) = jobs.get(job) {
+                if path == "cancel" {
+                    flag.store(101, Ordering::Relaxed);
+                }
+                return j(json!(flag.load(Ordering::Relaxed)));
+            }
+            return j(json!(null));
+        }
         if path == "workspace" {
+            if v["op"] == "clearIndex" {
+                *self.index.lock().unwrap() = None;
+            }
             return j(self.workspace.lock().unwrap().handle(&v)?);
         }
         if path == "pin" {
@@ -216,9 +228,16 @@ impl App {
             .map(|a| Face::parse(a, v["refIndex"].as_u64().unwrap_or(0) as u32))
             .transpose()?;
         match path {
+            "fit" => j(matching::fit(
+                &f,
+                reference.as_ref().context("需要参考字体")?,
+                &settings,
+                v["text"].as_str().unwrap_or_default(),
+            )?),
             "match" => {
                 let text = v["text"].as_str().unwrap_or_default();
-                let target = matching::Target::new(&f, &settings, text)?;
+                let target =
+                    matching::Target::from_design(&f, &settings, text, reference.as_ref())?;
                 let specimen: String = text
                     .chars()
                     .filter(|c| !c.is_whitespace())
@@ -244,7 +263,9 @@ impl App {
                     evaluate(bytes, json!({"sample":i}))
                 }
                 if v["includeSystem"] == true {
-                    let mut index = self.index.lock().unwrap();
+                    let cache = self.workspace.lock().unwrap().index_path();
+                    let mut state = self.index.lock().unwrap();
+                    let index = state.get_or_insert_with(|| matching::Index::load(&cache));
                     let mut budget = 1024 * 1024 * 1024u64;
                     for (i, p) in self.files.iter().enumerate().take(600) {
                         if let Ok(meta) = p.metadata() {
@@ -262,9 +283,11 @@ impl App {
                             }
                         }
                     }
+                    let _ = index.flush(&cache);
                 }
                 hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-                for (_, record) in hits.iter_mut().take(12) {
+                for (score, record) in hits.iter_mut().take(12) {
+                    record["distance"] = json!(score);
                     let key = &record["key"];
                     let tmp;
                     let bytes = if let Some(i) = key["sample"].as_u64() {
@@ -289,6 +312,11 @@ impl App {
                     json!({"count":target.count(),"scanned":scanned,"hits":hits.into_iter().take(12).map(|(_,v)|v).collect::<Vec<_>>()}),
                 )
             }
+            "spacing" => {
+                let text = v["text"].as_str().context("缺少样本文字")?;
+                ensure!(text.len() <= 4096, "文本过长");
+                j(json!(Spacing::read(&f)?.sample(&f, &settings, text)))
+            }
             "preview" => {
                 let text = v["text"].as_str().context("文本不能为空")?;
                 ensure!(text.len() < 16384, "文本过长");
@@ -304,15 +332,27 @@ impl App {
                 ))
             }
             "export" => {
-                let start = self.cancel.load(Ordering::Relaxed);
-                let bytes = export(
+                let name = v["name"].as_str().context("请填写名称")?;
+                let flag = Arc::new(AtomicUsize::new(0));
+                if !job.is_empty() {
+                    let mut jobs = self.jobs.lock().unwrap();
+                    ensure!(!jobs.contains_key(job), "任务已启动");
+                    jobs.insert(job.into(), flag.clone());
+                }
+                let result = export_job(
                     &f,
                     &settings,
                     reference.as_ref(),
-                    v["name"].as_str().context("请填写名称")?,
+                    name,
                     v["format"].as_str().unwrap_or("ttf"),
-                    || self.cancel.load(Ordering::Relaxed) != start,
-                )?;
+                    v["style"].as_str().unwrap_or(""),
+                    |n| flag.fetch_max(n, Ordering::Relaxed) > 100,
+                );
+                if !job.is_empty() {
+                    self.jobs.lock().unwrap().remove(job);
+                }
+                ensure!(flag.load(Ordering::Relaxed) <= 100, "已取消导出");
+                let bytes = result?;
                 Ok(("application/octet-stream", bytes))
             }
             _ => bail!("未知操作"),
@@ -438,7 +478,30 @@ fn launch(url: &str, fallback: bool) -> Result<()> {
     }
     bail!("未找到 Edge 或 Chrome，可用 --serve 启动后手动打开本地地址")
 }
-fn serve(open: bool) -> Result<()> {
+// 将自编译的 WinForms 宿主置于单独的随机目录，仅加载机器已安装的控件。
+fn native_window(url: &str, check: bool) -> Result<()> {
+    const HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/Window.exe"));
+    ensure!(!HOST.is_empty(), "当前构建不含原生窗口");
+    let mut seed = [0; 16];
+    getrandom::fill(&mut seed).map_err(|_| anyhow::anyhow!("无法创建窗口目录"))?;
+    let folder = env::temp_dir().join(format!("gb-host-{}", fingerprint(&seed)));
+    fs::create_dir(&folder)?;
+    let path = folder.join("GlyphBend.Window.exe");
+    let result = (|| {
+        write_new(&path, HOST)?;
+        let mut cmd = Command::new(&path);
+        cmd.current_dir(&folder).arg(url);
+        if check {
+            cmd.arg("--check");
+        }
+        ensure!(cmd.status()?.success(), "WebView2 控件不可用或初始化超时");
+        Ok(())
+    })();
+    let _ = fs::remove_file(path);
+    let _ = fs::remove_dir(folder);
+    result
+}
+fn serve(open: bool, native: bool, probe: bool) -> Result<()> {
     let server = TcpListener::bind("127.0.0.1:0")?;
     let mut random = [0u8; 24];
     getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("会话启动失败"))?;
@@ -451,15 +514,30 @@ fn serve(open: bool) -> Result<()> {
         preview: Mutex::default(),
         workspace: Mutex::new(workspace::Workspace::open()),
         started: false.into(),
-        cancel: AtomicUsize::new(0),
+        jobs: Mutex::default(),
         busy: AtomicUsize::new(0),
     });
     let url = format!("http://{}{}", app.host, app.prefix);
     println!("{}", url);
     std::io::stdout().flush()?;
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ok = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if open {
+        let wake = server.local_addr()?;
+        let finished = done.clone();
+        let success = ok.clone();
         let state = app.clone();
         thread::spawn(move || {
+            if native || state.workspace.lock().unwrap().native() {
+                let outcome = native_window(&url, probe);
+                if probe || outcome.is_ok() {
+                    success.store(outcome.is_ok(), Ordering::Release);
+                    finished.store(true, Ordering::Release);
+                    let _ = TcpStream::connect(wake);
+                    return;
+                }
+                state.started.store(false, Ordering::Release);
+            }
             if launch(&url, false).is_ok() {
                 thread::sleep(Duration::from_secs(12));
             }
@@ -485,6 +563,9 @@ fn serve(open: bool) -> Result<()> {
     loop {
         match server.accept() {
             Ok((stream, _)) => {
+                if done.load(Ordering::Acquire) {
+                    break;
+                }
                 if last.lock().unwrap().elapsed().as_secs() > 240
                     && app.busy.load(Ordering::Relaxed) == 0
                 {
@@ -506,12 +587,13 @@ fn serve(open: bool) -> Result<()> {
             Err(e) => return Err(e.into()),
         }
     }
+    ensure!(!probe || ok.load(Ordering::Acquire), "原生窗口检查失败");
     Ok(())
 }
 fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.is_empty() {
-        return serve(true);
+        return serve(true, false, false);
     }
     let arg = |i: usize| args.get(i).map(|a| a.as_str()).context("缺少命令参数");
     match arg(0)? {
@@ -519,7 +601,9 @@ fn run() -> Result<()> {
             println!("GlyphBend {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        "--serve" => serve(false),
+        "--serve" => serve(false, false, false),
+        "--native" => serve(true, true, false),
+        "--check-native" => serve(true, true, true),
         "inspect" => {
             let b = load(Path::new(arg(1)?))?;
             println!(

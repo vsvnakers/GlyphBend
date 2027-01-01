@@ -196,3 +196,93 @@ fn index_reuses_features_and_invalidates_when_file_changes() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn spacing_matches_export_and_explicit_zero() {
+    let f = Face::parse(LATIN, 0).unwrap();
+    let native = Spacing::read(&f).unwrap();
+    assert_eq!(native.sample(&f, &Params::default(), "AV")["AV"], -113);
+    let mut s = Params {
+        width: 80.,
+        ..Default::default()
+    };
+    for desired in [None, Some(-27.), Some(0.)] {
+        if let Some(v) = desired {
+            s.pairs.insert("AV".into(), v);
+        }
+        let data = export(&f, &s, None, "Pair Review", "ttf", || false).unwrap();
+        let result = Face::parse(&data, 0).unwrap();
+        let pairs = Spacing::read(&result)
+            .unwrap()
+            .sample(&result, &Params::default(), "AV");
+        assert_eq!(
+            pairs.get("AV").copied().unwrap_or_default(),
+            desired.unwrap_or(-90.) as i32
+        );
+    }
+}
+
+#[test]
+fn cjk_parallel_export_preserves_points_and_handles_cancel() {
+    let f = Face::parse(CJK, 0).unwrap();
+    let s = Params {
+        weight: 8.,
+        width: 94.,
+        slant: 6.,
+        ..Default::default()
+    };
+    assert!(export_job(&f, &s, None, "Test", "ttf", "", |n| n > 30).is_err());
+    let bytes = export(&f, &s, None, "Outline Check", "ttf", || false).unwrap();
+    let out = Face::parse(&bytes, 0).unwrap();
+    for id in (0..f.number_of_glyphs()).step_by(37) {
+        let g = ttf_parser::GlyphId(id);
+        let expected = glyph(&f, g, None, &s, None).unwrap();
+        let actual = glyph(&out, g, None, &Params::default(), None).unwrap();
+        assert_eq!(actual.advance, expected.advance);
+        assert_eq!(actual.contours, expected.contours, "gid {id}");
+    }
+}
+
+#[test]
+fn fitting_improves_known_transform_without_changing_project() {
+    let f = Face::parse(LATIN, 0).unwrap();
+    let synthetic = Params {
+        width: 84.,
+        height: 108.,
+        slant: 9.,
+        weight: 12.,
+        tracking: 24.,
+        ..Default::default()
+    };
+    let data = export(&f, &synthetic, None, "Synthetic Target", "ttf", || false).unwrap();
+    let target = Face::parse(&data, 0).unwrap();
+    let base = Params::default();
+    let r = matching::fit(&f, &target, &base, "AVATAR Forma").unwrap();
+    let fit: Params = serde_json::from_value(r["values"].clone()).unwrap();
+    assert!(
+        r["after"].as_f64().unwrap() < r["before"].as_f64().unwrap() * 0.35,
+        "{r}"
+    );
+    assert_eq!(base.width, 100.);
+    let mut errors = [0., 0.];
+    for c in "xyzHJKLgj679".chars() {
+        let id = f.glyph_index(c).unwrap();
+        let goal = glyph(&target, id, Some(c), &base, None).unwrap();
+        for (i, p) in [&base, &fit].into_iter().enumerate() {
+            let found = glyph(&f, id, Some(c), p, None).unwrap();
+            errors[i] += (found.advance - goal.advance).abs() as f32;
+            for (a, b) in found
+                .contours
+                .iter()
+                .flatten()
+                .zip(goal.contours.iter().flatten())
+            {
+                errors[i] += (a[0] - b[0]).hypot(a[1] - b[1]);
+            }
+        }
+    }
+    println!("fit {r}, held-out point and advance error {errors:?}");
+    assert!(errors[1] < 0.4 * errors[0]);
+    let same = matching::fit(&f, &f, &base, "Forma").unwrap();
+    assert_eq!(same["after"].as_f64(), Some(0.));
+}

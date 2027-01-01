@@ -1038,3 +1038,146 @@ body.dropping:after {
     margin: 0 3px;
   }
 }
+
+#star {
+  font-size: 20px;
+  padding: 0 4px;
+}
+#issues {
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  width: 24px;
+  height: 24px;
+  font-weight: 700;
+}
+#issues.active {
+  background: #d33229;
+  color: white;
+}
+#checkpoint {
+  width: auto;
+  padding: 0 12px;
+}
+#proofScene {
+  padding: 26px;
+  background: var(--soft);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  max-height: 55vh;
+  overflow: auto;
+}
+#proofScene small {
+  display: block;
+  font: 11px Consolas;
+  letter-spacing: 1px;
+}
+#proofScene strong {
+  display: block;
+  font-weight: 400;
+  font-size: 40px;
+  margin: 18px 0;
+}
+#proofScene p {
+  font-size: 18px;
+  line-height: 1.5;
+  color: inherit;
+}
+#proofScene span {
+  display: inline-block;
+  background: var(--ink);
+  color: var(--soft);
+  padding: 9px 14px;
+  border-radius: 6px;
+}
+#proofScene.scene2 {
+  background: #e94c29;
+  color: white;
+}
+#proofScene.scene2 strong {
+  font-size: 80px;
+  line-height: 1.12;
+  margin: 75px 0;
+}
+#proofScene.scene3 {
+  width: 270px;
+  margin: auto;
+  border: 7px solid var(--ink);
+  border-radius: 36px;
+  min-height: 355px;
+}
+#proofScene.scene3 p {
+  background: var(--line);
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 16px;
+}
+#proofScene.scene4 {
+  background: #181a19;
+  color: #9be3aa;
+  white-space: pre-wrap;
+}
+#proofScene.scene4 strong {
+  font-size: 22px;
+  color: white;
+}
+.proofTabs {
+  margin-bottom: 16px;
+}
+#proofScene[hidden],
+#proofBox[hidden] {
+  display: none;
+}
+@media (max-width: 1160px) {
+  #modes button {
+    padding: 0 5px;
+    font-size: 12px;
+  }
+  .tools button {
+    width: 27px;
+  }
+  .tools {
+    gap: 0;
+  }
+}
+
+#modal:has(#proofBox) {
+  width: min(740px, 93vw);
+}
+#modal:has(#fitPreview) {
+  width: min(560px, 90vw);
+}
+#fitPreview {
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 4px 14px;
+}
+#fitPreview > div {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  color: var(--dim);
+  font-size: 12px;
+}
+#fitPreview > div:nth-child(2) {
+  color: var(--accent);
+}
+#fitPreview svg {
+  fill: var(--ink);
+  height: 62px;
+  flex: 1;
+  min-width: 0;
+}
+#fitPreview > div:nth-child(2) svg {
+  fill: currentColor;
+}
+.sceneSize {
+  font-size: 12px;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+.sceneSize input {
+  flex: 1;
+}
+.sceneSize[hidden] {
+  display: none;
+}

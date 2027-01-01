@@ -8,8 +8,10 @@ mod cff;
 mod codec;
 pub mod matching;
 mod sfnt;
-pub use sfnt::{decode, export, write_new};
+mod spacing;
+pub use sfnt::{decode, export, export_job, write_new};
 use sha2::{Digest, Sha256};
+pub use spacing::Spacing;
 pub const LIMIT: usize = 96 * 1024 * 1024;
 pub fn fingerprint(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -422,7 +424,7 @@ pub fn preview(f: &Face, s: &Params, reference: Option<&Face>, text: &str) -> Re
         if out.contains_key(&c.to_string()) {
             continue;
         }
-        ensure!(out.len() < 512, "单次最多预览 512 个不同字符");
+        ensure!(out.len() < 640, "单次最多预览 640 个不同字符");
         let val = if let Some(g) = f.glyph_index(c) {
             let gl = glyph(f, g, Some(c), s, reference)?;
             count += gl.contours.iter().map(Vec::len).sum::<usize>();
@@ -463,7 +465,7 @@ impl PreviewCache {
             if out.contains_key(&c) {
                 continue;
             }
-            ensure!(out.len() < 512, "单次最多预览 512 个不同字符");
+            ensure!(out.len() < 640, "单次最多预览 640 个不同字符");
             let glyph = if let Some(g) = f.glyph_index(c) {
                 let cs = if let Some(paths) = self.data.get(&g.0) {
                     paths.clone()

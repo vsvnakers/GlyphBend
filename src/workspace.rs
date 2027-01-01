@@ -5,6 +5,13 @@ use std::{env, fs, io::Write, path::PathBuf};
 
 pub struct Workspace(PathBuf);
 impl Workspace {
+    pub fn native(&self) -> bool {
+        self.read(&self.0.join("preferences.json"))
+            .is_ok_and(|v| v["native"] == true)
+    }
+    pub fn index_path(&self) -> PathBuf {
+        self.0.join("features-v2.json")
+    }
     pub fn open() -> Self {
         Self(
             env::var_os("GLYPHBEND_DATA_DIR")
@@ -64,12 +71,33 @@ impl Workspace {
     }
     pub fn handle(&self, v: &Value) -> Result<Value> {
         fs::create_dir_all(&self.0)?;
+        let favorites = self.0.join("favorites.json");
         let prefs = self.0.join("preferences.json");
         let op = v["op"].as_str().unwrap_or("");
         match op {
-            "list" => {
+            "favorites" => {
+                let data = &v["data"];
+                ensure!(
+                    data.as_array().is_some_and(|a| a.len() <= 1000)
+                        && data.to_string().len() < 512 * 1024,
+                    "收藏库超过容量"
+                );
+                self.write(&favorites, data)?;
+                return Ok(json!(true));
+            }
+            "clearIndex" => {
+                if self.index_path().is_file() {
+                    fs::remove_file(self.index_path())?;
+                }
+                return Ok(json!(true));
+            }
+            "list" | "versions" => {
                 let mut items = vec![];
-                for kind in ["draft", "recent"] {
+                for &kind in if op == "versions" {
+                    &["version"][..]
+                } else {
+                    &["draft", "recent"][..]
+                } {
                     for p in self.entries(kind)? {
                         if let Ok(doc) = self.read(&p) {
                             let time = p
@@ -82,7 +110,9 @@ impl Workspace {
                         }
                     }
                 }
-                return Ok(json!({"items":items,"prefs":self.read(&prefs).unwrap_or(json!({}))}));
+                return Ok(
+                    json!({"items":items,"favorites":self.read(&favorites).unwrap_or(json!([])),"prefs":self.read(&prefs).unwrap_or(json!({}))}),
+                );
             }
             "prefs" => {
                 ensure!(
@@ -95,7 +125,9 @@ impl Workspace {
             _ => (),
         }
         let key = v["key"].as_str().context("缺少记录编号")?;
-        let kind = if key.starts_with("draft") {
+        let kind = if key.starts_with("version") {
+            "version"
+        } else if key.starts_with("draft") {
             "draft"
         } else {
             "recent"
@@ -121,10 +153,25 @@ impl Workspace {
                         && doc["text"].is_string(),
                     "工程结构不完整"
                 );
+                if kind == "recent" {
+                    if let Ok(old) = self.read(&path) {
+                        if &old != doc {
+                            let mut id = [0; 16];
+                            getrandom::fill(&mut id)
+                                .map_err(|_| anyhow::anyhow!("无法建立历史版本"))?;
+                            let key = format!("version{}", &glyphbend::fingerprint(&id)[..32]);
+                            self.handle(&json!({"op":"save","key":key,"data":old}))?;
+                        }
+                    }
+                }
                 self.write(&path, doc)?;
                 // 只轮换已保存的快照。未保存草稿由用户自行删除。
-                if kind == "recent" {
-                    for p in self.entries(kind)?.into_iter().skip(10) {
+                if kind == "recent" || kind == "version" {
+                    for p in
+                        self.entries(kind)?
+                            .into_iter()
+                            .skip(if kind == "recent" { 10 } else { 24 })
+                    {
                         let _ = fs::remove_file(p);
                     }
                 }

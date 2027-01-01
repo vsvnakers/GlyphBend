@@ -282,6 +282,7 @@ function library() {
         : kind === 0 && !filter
           ? fonts.filter((f) => f.rank >= 0).sort((a, b) => a.rank - b.rank)
           : fonts.concat(imported);
+  if (kind === 3) entries = favoriteList();
   entries = entries.filter((f) => (f.name + f.filename + f.type).toLowerCase().includes(filter));
   let list = $('list');
   visibleSamples.disconnect();
@@ -299,7 +300,7 @@ function library() {
       esc(entry.type) +
       '</small></div>';
     row.firstChild.style.fontFamily = entry.family || 'Segoe UI';
-    row.onclick = () => choose(entry);
+    row.onclick = () => (kind === 3 ? openFavorite(entry) : choose(entry));
     list.append(row);
     if (entry.sample != null) {
       row.dataset.sample = entry.sample;
@@ -373,6 +374,7 @@ function activate(f, r, doc, incomingKey) {
   glyphs = {};
   font = f;
   ref = r;
+  updateStar();
   pinFonts();
   params = { ...def(), ...doc.params };
   sel = doc.choice || 'F';
@@ -617,6 +619,15 @@ function path(g) {
   }
   return (g.d = d);
 }
+let pageCapacity = 8,
+  sourceGaps = {},
+  renderedGaps = {},
+  spacingKey = '',
+  sourceKey = '';
+async function readGaps(f, s, text) {
+  if (!f.tables.some((tag) => tag === 'GPOS' || tag === 'kern')) return {};
+  return api('spacing', { id: f.id, index: f.index, params: { axes: s.axes, width: s.width }, text });
+}
 function sampleChars() {
   return [...new Set([...(mode === 1 ? '' : $('sample').value), sel, ...letters])]
     .filter((c) => !['\n', '\r'].includes(c))
@@ -642,19 +653,34 @@ async function render() {
     let n = Math.max(4, Math.floor(($('strip').clientWidth + 7) / 67)),
       chars = [...sets[page]];
     if (page === 0) chars = [...new Set([...$('sample').value.replace(/\s/g, ''), ...chars])];
+    pageCapacity = n;
     letters = chars.slice(offset, offset + n);
     let text = sampleChars();
+    const sample = $('sample').value;
     let key = font.id + ':' + font.index + ':' + text;
+    const refKey = JSON.stringify([font.id, font.index, sample]);
+    const nextKey = JSON.stringify([refKey, params.width, params.axes]);
+    const originalGaps = sourceKey === refKey ? sourceGaps : readGaps(font, def(), sample);
     const nextRequest = api('preview', { ...query(), text });
-    const [next, raw] = await Promise.all([
+    const [next, raw, natural, adjusted] = await Promise.all([
       nextRequest,
       baseKey === key
         ? base
         : JSON.stringify(params) === JSON.stringify(def())
           ? nextRequest
           : api('preview', { ...query(def()), text }),
+      originalGaps,
+      spacingKey === nextKey
+        ? renderedGaps
+        : !Object.keys(params.axes).length && params.width === 100
+          ? originalGaps
+          : readGaps(font, params, sample),
     ]);
-    if (ver !== revision && key !== font.id + ':' + font.index + ':' + sampleChars()) return;
+    if (ver !== revision) return;
+    sourceKey = refKey;
+    spacingKey = nextKey;
+    sourceGaps = natural;
+    renderedGaps = adjusted;
     glyphs = next;
     base = raw;
     baseKey = key;
@@ -664,14 +690,15 @@ async function render() {
     let miss = [
       ...new Set([...(mode === 1 ? sel : $('sample').value)].filter((c) => !/\s/.test(c) && !glyphs[c])),
     ];
-    txt(
-      'warning',
-      miss.length
-        ? '缺字 ' + miss.length + ' 个 · ' + miss.slice(0, 12).join(' ')
-        : params.mix
-          ? '当前有 ' + Object.values(next).filter((g) => g?.mixed).length + ' 个兼容字形参与融合'
-          : '',
-    );
+    if (!highlighting)
+      txt(
+        'warning',
+        miss.length
+          ? '缺字 ' + miss.length + ' 个 · ' + miss.slice(0, 12).join(' ')
+          : params.mix
+            ? '当前有 ' + Object.values(next).filter((g) => g?.mixed).length + ' 个兼容字形参与融合'
+            : '',
+      );
   } catch (e) {
     if (ver === revision) error(e);
   } finally {
@@ -719,7 +746,7 @@ function code(c) {
   return 'U+' + c.codePointAt(0).toString(16).padStart(4, '0').toUpperCase();
 }
 function step(dir) {
-  let n = letters.length || 8;
+  let n = pageCapacity;
   let len =
     page === 0 ? new Set([...$('sample').value.replace(/\s/g, ''), ...sets[0]]).size : [...sets[page]].length;
   offset += dir * n;
@@ -728,14 +755,18 @@ function step(dir) {
     offset = 0;
   } else if (offset < 0) {
     page = (page + sets.length - 1) % sets.length;
-    offset = Math.floor(([...sets[page]].length - 1) / n) * n;
+    const len =
+      page === 0
+        ? new Set([...$('sample').value.replace(/\s/g, ''), ...sets[0]]).size
+        : [...sets[page]].length;
+    offset = Math.floor((len - 1) / n) * n;
   }
   refresh();
 }
 click('next', () => step(1));
 click('prev', () => step(-1));
-function pairGap(a, b, s) {
-  return ((s.pairs[a + b] || 0) * font.upm) / 1000;
+function pairGap(a, b, s, gaps = renderedGaps, upm = font.upm) {
+  return Object.hasOwn(s.pairs, a + b) ? Math.round((s.pairs[a + b] * upm) / 1000) : gaps[a + b] || 0;
 }
 function layout(map, source) {
   let rows = [],
@@ -758,7 +789,7 @@ function layout(map, source) {
         right = 0;
         last = '';
       }
-      if (last && !source) x += pairGap(last, c, params);
+      if (last) x += source ? sourceGaps[last + c] || 0 : pairGap(last, c, params);
       if (g) {
         left = Math.min(left, x + g.bounds[0]);
         right = Math.max(right, x + g.bounds[2]);
@@ -771,6 +802,7 @@ function layout(map, source) {
   }
   return rows;
 }
+let highlighting = false;
 function draw() {
   if (!font) return;
   let w = $('stage').clientWidth,
@@ -828,6 +860,11 @@ function draw() {
       dash +
       '"/>'
     );
+  }
+  const flagged = highlighting ? new Set() : null;
+  if (highlighting) {
+    const result = inspectSample(mode === 1 ? sel : $('sample').value, glyphs, renderedGaps, flagged);
+    txt('warning', result);
   }
   function paint(lines, raw) {
     let center = h * (split ? (raw ? 0.25 : 0.75) : 0.5) + pan[1];
@@ -890,7 +927,15 @@ function draw() {
         }
         content +=
           '<g fill="' +
-          (raw ? (split ? 'var(--hint)' : '#f4603990') : mode === 1 ? '#adaba944' : 'var(--fg)') +
+          (!raw && flagged?.has(c)
+            ? '#ec4133'
+            : raw
+              ? split
+                ? 'var(--hint)'
+                : '#f4603990'
+              : mode === 1
+                ? '#adaba944'
+                : 'var(--fg)') +
           '" ' +
           (mode === 1 && !raw ? 'stroke="var(--fg)" stroke-width="' + 1.3 / scale + '"' : '') +
           '>' +
@@ -1197,7 +1242,7 @@ function controls() {
       'modeBox',
       '<h3>风格坐标</h3><p>横轴调整宽窄，纵轴调整笔画粗细。</p><div class="pad" id="pad"><b id="dot"></b></div><div class="row"><label>紧凑</label><label>舒展</label></div><div class="stack"><button class="outline" id="ref">' +
         esc(ref?.name || '选择参考字体') +
-        '</button><button class="outline" id="match">匹配参考特征</button></div><div id="mixture"></div><p>仅节点结构一致的字形尝试插值，其余保留基础轮廓。混合前检查轮廓对应关系。</p>',
+        '</button><button class="outline" id="match">智能匹配参考</button></div><div id="mixture"></div><p>仅节点结构一致的字形尝试插值，其余保留基础轮廓。混合前检查轮廓对应关系。</p>',
     );
     function dot() {
       Object.assign($('dot').style, {
@@ -1295,32 +1340,37 @@ click('reset', () => {
   change();
 });
 async function match() {
-  let text = 'HOMWnaoeig023永字山水日天地中';
-  let [a, b] = await Promise.all([font, ref].map((f) => api('preview', { ...query(def(), f), text })));
-  let ratios = [];
-  for (let c of text) {
-    if (!a[c]?.advance || !b[c]?.advance) continue;
-    let h = (g) => g.bounds[3] - g.bounds[1],
-      w = (g) => g.bounds[2] - g.bounds[0];
-    if (!h(a[c]) || !w(a[c])) continue;
-    let k = font.upm / ref.upm;
-    ratios.push([
-      (k * w(b[c])) / w(a[c]),
-      (k * h(b[c])) / h(a[c]),
-      a[c].advance / font.upm,
-      b[c].advance / ref.upm,
-    ]);
+  if (!ref) return note('请先选择参考字体');
+  const button = $('match'),
+    base = JSON.stringify(project());
+  button.disabled = true;
+  button.textContent = '正在拟合字形…';
+  try {
+    const fit = await api('fit', { ...query(), text: $('sample').value });
+    if (base !== JSON.stringify(project()) || !button.isConnected) return note('设计已变化，请重新匹配');
+    const improvement = fit.before > 0 ? Math.round(100 * (1 - fit.after / fit.before)) : 0;
+    const line = await fitPreview(fit);
+    if (base !== JSON.stringify(project()) || !button.isConnected) return note('设计已变化，请重新匹配');
+    propose(
+      fit.values,
+      '拟合 ' +
+        fit.count +
+        ' 个共有字形（当前文字 ' +
+        fit.shared +
+        ' 个） · ' +
+        fit.chars +
+        '。五项参数调整后，样本几何误差预计降低 ' +
+        improvement +
+        '%。' +
+        (fit.values.weight <= -fit.thinLimit ? '已限制减重幅度，请复查细笔画。' : '') +
+        (fit.shared < 3 ? '当前文字可用样本少，包含辅助字符，请先试看。' : '') +
+        (fit.missing ? ' 未共同覆盖 ' + [...fit.missing].slice(0, 8).join('') : ''),
+    );
+    $('modalBody').prepend(line);
+  } finally {
+    button.disabled = false;
+    button.textContent = '智能匹配参考';
   }
-  if (ratios.length < 3) return note('共同样本不足，至少需要三个可比较字形');
-  let med = (i) => ratios.map((r) => r[i]).sort((a, b) => a - b)[Math.floor(ratios.length / 2)];
-  propose(
-    {
-      width: Math.round(med(0) * 100),
-      height: Math.round(med(1) * 100),
-      tracking: Math.round(1000 * (med(3) - med(0) * med(2))),
-    },
-    '共有 ' + ratios.length + ' 个样本，以字面宽高及前进宽度的中位数估算。',
-  );
 }
 function propose(values, explain) {
   let rows = [...common, ...additional].filter(([k]) => k in values);
@@ -1419,7 +1469,7 @@ click('export', () => {
     '导出字体',
     '<label class="field">新字体家族名称<input class="input" id="outputName" maxlength="55" value="' +
       esc(project().name) +
-      '"></label><label class="field">目标格式<select id="outputFormat"><option value="ttf">TrueType · 静态 TTF</option><option value="variable">可变 TTF · 新建 75–125% 字宽轴</option><option value="woff">网页字体 · WOFF</option><option value="woff2">网页字体 · WOFF2（扩展）</option><option value="otf">OpenType · CFF OTF</option><option value="family">静态家族 · 轻体 / 常规 / 粗体</option></select></label><p id="inspection" role="status">正在检查样本文字…</p><p class="warn">生成新的横排展示字体。保留字符映射，复合字形会展开，三次曲线会近似转换。移除原提示指令、复杂排版、竖排与原有可变轴，原生 GPOS 字距不保留。请检查小字号和复杂文字。' +
+      '"></label><label class="field">目标格式<select id="outputFormat"><option value="ttf">TrueType · 静态 TTF</option><option value="variable">可变 TTF · 新建 75–125% 字宽轴</option><option value="woff">网页字体 · WOFF</option><option value="woff2">网页字体 · WOFF2（扩展）</option><option value="otf">OpenType · CFF OTF</option><option value="family">静态家族 · 轻体 / 常规 / 粗体</option></select></label><p hidden id="familyInfo"></p><p id="inspection" role="status">正在检查样本文字…</p><p class="warn">生成新的横排展示字体。保留字符映射，复合字形会展开，三次曲线会近似转换。移除原提示指令、复杂排版、竖排与原有可变轴，保留常用横向字距对，复杂定位需复核。请检查小字号和复杂文字。' +
       (params.mix ? ' 混合结果需逐字复核。' : '') +
       '</p><label><input id="consent" type="checkbox"> 已核对字体许可，允许修改、导出并使用新名称。</label><button class="primary" id="make" disabled>生成并保存</button><p id="progress"></p><button class="outline" id="abort" hidden>取消导出</button>',
   );
@@ -1555,6 +1605,11 @@ click('discover', () => {
           '<div class="row"><b>' +
           esc(hit.name) +
           '</b><small>' +
+          '共有 ' +
+          (result.count - [...hit.missing].length) +
+          '/' +
+          result.count +
+          ' · ' +
           (hit.missing ? '缺少 ' + esc(hit.missing) : '样本齐全') +
           '</small></div><div class="row"><svg width="190" height="50" viewBox="0 ' +
           -f.upm +
@@ -1587,23 +1642,28 @@ click('discover', () => {
 click('help', () =>
   modal(
     '快速上手',
-    '<p>① 左侧精选含 9 款开放字体。“本机”读取 Windows 字体目录，也可以将字体或 .gbend 工程拖入窗口。</p><p>② 修改画布下方的文字。滚轮缩放、拖动平移、点“适应”复位。双击参数行恢复默认，右侧数字可直接输入。</p><p>③ 双击字形卡片，拖动节点或控制点。先关闭圆角再编辑节点。按住 Shift 配合方向键一次移动 10 个设计单位。</p><p>④ “找相似”按当前文字检索。选为参考后可匹配宽高和间距，轮廓融合仅处理兼容字形。</p><p>快捷键可在顶部的“外观与快捷键”中查看和修改。最近工程中可恢复草稿。</p><p>工程优先使用另存为，导出文件保存到浏览器下载位置。工程只存来源指纹和编辑数据，请保留原字体。扩展 WOFF2 转换需要 Python 3 与对应组件。</p>',
+    '<p>① 左侧精选含 9 款开放字体。“本机”读取 Windows 字体目录，也可以将字体或 .gbend 工程拖入窗口。</p><p>② 修改画布下方的文字。滚轮缩放、拖动平移、点“适应”复位。双击参数行恢复默认，右侧数字可直接输入。</p><p>③ 双击字形卡片，拖动节点或控制点。先关闭圆角再编辑节点。按住 Shift 配合方向键一次移动 10 个设计单位。</p><p>④ “找相似”按当前文字检索。选为参考后可拟合宽高、倾斜、粗细和间距，轮廓融合仅处理兼容字形。</p><p>快捷键可在顶部的“外观与快捷键”中查看和修改。最近工程可恢复草稿和历史版本。点击星标管理收藏，用画布上方的感叹号检查缺字和疑似轮廓问题。</p><p>工程优先使用另存为，导出文件保存到浏览器下载位置。工程只存来源指纹和编辑数据，请保留原字体。扩展 WOFF2 转换需要 Python 3 与对应组件。</p>',
   ),
 );
 click('proof', async () => {
   if (!font) return;
   if (font.sample == null && !confirm('试排需要在内存中生成衍生字体。请确认有权修改该字体。')) return;
-  modal('多字号试排', '<p id="proofWait">生成字体并交给浏览器排版…</p><div id="proofBox"></div>');
+  modal('场景试排', '<p id="proofWait">生成字体并交给浏览器排版…</p><div id="proofBox"></div>');
   let box = $('proofBox');
-  let blob = await api('export', { ...query(), format: 'ttf', name: 'GlyphBend Proof ' + Date.now() }, true);
-  if (!box.isConnected) return;
+  const proofText = $('sample').value;
+  const [blob, proofGlyphs] = await Promise.all([
+    api('export', { ...query(), format: 'ttf', name: 'GlyphBend Proof ' + Date.now() }, true),
+    api('preview', { ...query(), text: proofText + 'const type = 42;' }),
+  ]);
+  if (!box.isConnected || !$('modal').open) return;
   let face = new FontFace('GBProof' + Date.now(), await blob.arrayBuffer());
   await face.load();
-  if (!box.isConnected) return;
+  if (!box.isConnected || !$('modal').open) return;
   document.fonts.add(face);
   $('modal').addEventListener('close', () => document.fonts.delete(face), { once: true });
   txt('proofWait', '使用导出后的 TTF 实际排版 · 缺字用 □ 标明');
-  let str = [...$('sample').value].map((c) => (glyphs[c] || /\s/.test(c) ? c : '□')).join('');
+  let str = [...proofText].map((c) => (proofGlyphs[c] || /\s/.test(c) ? c : '□')).join('');
+  proofScenes(box, face, str, proofGlyphs);
   for (let size of [12, 16, 24, 36, 54, 76]) {
     let row = document.createElement('div'),
       label = document.createElement('label'),

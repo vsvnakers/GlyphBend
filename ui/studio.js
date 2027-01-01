@@ -131,17 +131,28 @@ function pinFonts() {
 }
 let pinQueue = Promise.resolve();
 
-async function recentProjects() {
+async function recentProjects(versions = false) {
   if (hasDraft && !heldDraft) {
     clearTimeout(draftTimer);
     await enqueue('save', draftKey, clone(project()));
   }
   await draftQueue;
-  const { items } = await workspace('list');
+  const { items } = await workspace(versions ? 'versions' : 'list');
   modal(
-    '最近工程与草稿',
-    '<p>本机自动保留未保存的草稿和最近 10 份已打开或保存的工程快照。仅含参数和文字，不含字体文件。</p><div id="recentList" class="stack"></div>',
+    versions ? '历史版本' : '最近工程与草稿',
+    '<div class="row"><button class="link" id="timeline">' +
+      (versions ? '返回最近工程' : '查看历史版本') +
+      '</button><button class="outline" id="checkpoint">保存当前快照</button></div><p>' +
+      (versions
+        ? '保存修改时归档上一份工程。最多保留最近 24 份快照，恢复后另存为新工程。'
+        : '本机保留草稿和最近 10 份工程，不含字体文件。') +
+      '</p><div id="recentList" class="stack"></div>',
   );
+  click('timeline', () => recentProjects(!versions));
+  click('checkpoint', async () => {
+    await workspace('save', newKey('version'), project());
+    await recentProjects(true);
+  });
   const list = $('recentList');
   if (!items.length) list.textContent = '暂无记录。编辑后将自动保存草稿。';
   for (const item of items) {
@@ -164,7 +175,7 @@ async function recentProjects() {
       }
       if (!$('dirty').hidden && !confirm('替换当前未保存的更改？')) return;
       const doc = await workspace('read', item.key);
-      await restore(doc, { draft, key: item.key });
+      await restore(doc, versions ? { draft: true } : { draft, key: item.key });
     };
     row.lastChild.onclick = async () => {
       const tip =
@@ -184,7 +195,7 @@ async function recentProjects() {
     list.append(row);
   }
 }
-click('recent', recentProjects);
+click('recent', () => recentProjects());
 function applyPrefs() {
   document.documentElement.classList.toggle('night', prefs.dark);
   for (const [id, key] of Object.entries(prefs.keys)) {
@@ -206,9 +217,18 @@ click('preferences', () => {
   const keys = { ...prefs.keys };
   modal(
     '外观与快捷键',
-    '<label class="row">深色界面<input id="night" type="checkbox"></label><p>画布明暗可独立调整。点选快捷键后按下新组合。</p><div id="bindings"></div><div class="row"><button id="defaults" class="link">恢复默认快捷键</button><button id="prefsDone" class="outline">保存设置</button></div>',
+    '<label class="row">深色界面<input id="night" type="checkbox"></label><label class="row">下次优先使用 Windows 原生窗口<input id="native" type="checkbox"></label><p>需要本机 WebView2 控件，不可用时自动使用独立浏览器。</p><p>画布明暗可独立调整。点选快捷键后按下新组合。</p><div id="bindings"></div><div class="row"><button id="defaults" class="link">恢复默认快捷键</button><button id="prefsDone" class="outline">保存设置</button></div>',
   );
   $('night').checked = prefs.dark;
+  $('native').checked = !!prefs.native;
+  $('bindings').insertAdjacentHTML(
+    'beforebegin',
+    '<button class="link" id="clearIndex">清除本机匹配索引</button>',
+  );
+  click('clearIndex', async () => {
+    await workspace('clearIndex');
+    txt('clearIndex', '已清除，下次搜索重建');
+  });
   const labels = {
     save: '保存工程',
     open: '打开文件',
@@ -250,7 +270,7 @@ click('preferences', () => {
     renderKeys();
   });
   click('prefsDone', async () => {
-    const data = { dark: $('night').checked, keys };
+    const data = { dark: $('night').checked, native: $('native').checked, keys };
     await workspace('prefs', null, data);
     prefs = data;
     applyPrefs();
@@ -281,6 +301,8 @@ async function startup() {
   try {
     const stored = await workspace('list');
     prefs.dark = !!stored.prefs.dark;
+    prefs.native = !!stored.prefs.native;
+    favorites = Array.isArray(stored.favorites) ? stored.favorites : [];
     for (const id in shortcuts) {
       const k = stored.prefs.keys?.[id];
       if (typeof k === 'string' && /^(Ctrl\+)?(Alt\+)?(Shift\+)?[A-Z0-9]$/.test(k)) prefs.keys[id] = k;
@@ -375,10 +397,13 @@ async function sideBySide(entries) {
         }
         const face = pending ? await pending : font;
         if (n !== seq || !area.isConnected) return;
-        const data = await api('preview', {
-          ...(e ? { id: face.id, index: face.index, params: def() } : query()),
-          text: str,
-        });
+        const [data, gaps] = await Promise.all([
+          api('preview', {
+            ...(e ? { id: face.id, index: face.index, params: def() } : query()),
+            text: str,
+          }),
+          readGaps(face, e ? def() : params, str),
+        ]);
         if (n !== seq || !area.isConnected) return;
         const u = face.upm,
           missing = new Set();
@@ -387,7 +412,7 @@ async function sideBySide(entries) {
           last = '';
         for (const c of str) {
           const g = data[c];
-          if (!e && last) x += pairGap(last, c, params);
+          if (last) x += e ? gaps[last + c] || 0 : pairGap(last, c, params, gaps, face.upm);
           if (g) out += '<path transform="translate(' + x + ' 0) scale(1 -1)" d="' + path(g) + '"/>';
           else if (!/\s/.test(c)) {
             missing.add(c);
@@ -446,7 +471,7 @@ async function sideBySide(entries) {
 click('sideBySide', () => sideBySide());
 
 // 对二次曲线作折线采样，筛查同一轮廓的非相邻线段交叉。限制检查量以免复杂字形卡住界面。
-function inspectSample(str, map) {
+function inspectSample(str, map, gaps = renderedGaps, flagged) {
   const missing = new Set(),
     overlaps = new Set(),
     broken = new Set(),
@@ -499,7 +524,7 @@ function inspectSample(str, map) {
     if (
       g &&
       prev &&
-      prev.bounds[2] > prev.advance + pairGap(last, c, params) + g.bounds[0] &&
+      prev.bounds[2] > prev.advance + pairGap(last, c, params, gaps) + g.bounds[0] &&
       Math.min(prev.bounds[3], g.bounds[3]) > Math.max(prev.bounds[1], g.bounds[1])
     )
       overlaps.add(last + c);
@@ -509,6 +534,7 @@ function inspectSample(str, map) {
     }
     last = c;
   }
+  if (flagged) for (const key of [...missing, ...overlaps, ...broken]) for (const c of key) flagged.add(c);
   const messages = [];
   for (const [set, title] of [
     [missing, '缺字'],
@@ -534,9 +560,12 @@ async function prepareExport() {
   }
   const str = $('sample').value;
   try {
-    const map = await api('preview', { ...query(), text: str });
+    const [map, gaps] = await Promise.all([
+      api('preview', { ...query(), text: str }),
+      readGaps(font, params, str),
+    ]);
     if (!box.isConnected) return;
-    box.textContent = '样本预检 · ' + inspectSample(str, map);
+    box.textContent = '样本预检 · ' + inspectSample(str, map, gaps);
     consent.disabled = false;
   } catch (e) {
     box.textContent = '预检失败 · ' + e.message;
@@ -551,6 +580,16 @@ function bindExport() {
   const format = $('outputFormat'),
     name = $('outputName'),
     dialog = $('modal');
+  const weightAxis = font.axes.find((a) => a.tag === 'wght' && a.min <= 300 && a.max >= 700);
+  format.onchange = () => {
+    $('familyInfo').hidden = format.value !== 'family';
+    txt(
+      'familyInfo',
+      weightAxis
+        ? '采用字体原生 wght 轴的 300、400 和 700 三个实例，其余设计参数不变。'
+        : '按当前设计生成三个几何字重。请检查轻体的细笔画和粗体的内白。',
+    );
+  };
   consent.disabled = true;
   prepareExport();
   consent.onchange = () => (make.disabled = !consent.checked);
@@ -576,11 +615,32 @@ function bindExport() {
       cancelRequest,
       completed = 0,
       failed;
+    const running = new Set(),
+      pct = new Array(variants.length).fill(0);
+    const timer = setInterval(async () => {
+      if (canceled || !running.size) return;
+      await Promise.all(
+        [...running].map(async ([job, i]) => {
+          try {
+            let n = await api('progress', { job });
+            if (n != null && n <= 100) pct[i] = Math.max(pct[i], n);
+          } catch {}
+        }),
+      );
+      if (!canceled && running.size && progress.isConnected)
+        progress.textContent =
+          '正在生成 · ' +
+          Math.floor(pct.reduce((a, b) => a + b, 0) / pct.length) +
+          '% · 已验证 ' +
+          completed +
+          ' / ' +
+          variants.length;
+    }, 220);
     function stop() {
       if (canceled) return;
       canceled = true;
       progress.textContent = '正在取消…';
-      cancelRequest = api('cancel').catch(() => {});
+      cancelRequest = Promise.all([...running].map(([job]) => api('cancel', { job }).catch(() => {})));
     }
     $('err')?.remove();
     make.disabled = consent.disabled = format.disabled = name.disabled = true;
@@ -589,20 +649,34 @@ function bindExport() {
     dialog.addEventListener('close', stop, { once: true });
     async function run(i) {
       const [suffix, add] = variants[i];
-      const weight = Math.min(90, Math.max(-60, design.params.weight + add));
+      const token = [crypto.randomUUID(), i];
+      running.add(token);
+      const native = type === 'family' && weightAxis;
+      const weight = Math.min(90, Math.max(-60, design.params.weight + (native ? 0 : add)));
+      const axes = native ? { ...design.params.axes, wght: [300, 400, 700][i] } : design.params.axes;
       try {
         const blob = await api(
           'export',
-          { ...design, params: { ...design.params, weight }, format: typ, name: family + suffix },
+          {
+            ...design,
+            params: { ...design.params, weight, axes },
+            format: typ,
+            name: family,
+            style: suffix.trim(),
+            job: token[0],
+          },
           true,
         );
         if (canceled || !progress.isConnected) return;
         await new FontFace('GBCheck', await blob.arrayBuffer()).load();
         if (canceled || !progress.isConnected) return;
+        pct[i] = 100;
         result[i] = [blob, family + suffix + (typ === 'variable' ? '.vf.ttf' : '.' + typ)];
         progress.textContent = '已验证 ' + ++completed + ' / ' + variants.length;
       } catch (e) {
         failed = e;
+      } finally {
+        running.delete(token);
       }
     }
     try {
@@ -636,6 +710,7 @@ function bindExport() {
       error(e);
     } finally {
       dialog.removeEventListener('close', stop);
+      clearInterval(timer);
       if (cancelRequest) await cancelRequest;
       make.disabled = consent.disabled = format.disabled = name.disabled = false;
       abort.hidden = true;
@@ -643,4 +718,183 @@ function bindExport() {
   };
 }
 
+let favorites = [];
+function currentFavorite() {
+  return favorites.find((f) => f.id === font?.id && f.index === font.index);
+}
+function updateStar() {
+  txt('star', currentFavorite() ? '★' : '☆');
+  $('star').classList.toggle('active', !!currentFavorite());
+}
+function favoriteList() {
+  return [...favorites]
+    .sort((a, b) => a.group.localeCompare(b.group))
+    .map((f) => ({ ...f, type: [f.group || '未分组', ...f.tags].join(' · ') }));
+}
+async function storeFavorite(item, remove = false) {
+  const next = favorites.filter((f) => f.id !== item.id || f.index !== item.index);
+  if (!remove) next.push(item);
+  await workspace('favorites', null, next);
+  favorites = next;
+  updateStar();
+  library();
+  $('modal').close();
+}
+click('star', () => {
+  if (!font) return;
+  const item = currentFavorite() || { ...desc(font), group: '', tags: [] };
+  modal(
+    '收藏与标签',
+    '<p>' +
+      esc(font.name) +
+      '</p><label class="field">分组<input id="favoriteGroup" class="input" maxlength="32" placeholder="例如 标题字体"></label><label class="field">标签<input id="favoriteTags" class="input" maxlength="100" placeholder="用空格或逗号分隔"></label><p>可在收藏页搜索分组和标签。仅保存字体标识，重启后导入字体需要重新定位。</p><div class="row"><button class="link" id="unstar">移除收藏</button><button class="primary" id="keepStar">保存收藏</button></div>',
+  );
+  $('favoriteGroup').value = item.group;
+  $('favoriteTags').value = item.tags.join(' ');
+  $('unstar').hidden = !currentFavorite();
+  click('keepStar', () =>
+    storeFavorite({
+      ...item,
+      group: $('favoriteGroup').value.trim(),
+      tags: [
+        ...new Set(
+          $('favoriteTags')
+            .value.split(/[\s,，]+/)
+            .filter(Boolean),
+        ),
+      ],
+    }),
+  );
+  click('unstar', () => storeFavorite(item, true));
+});
+async function openFavorite(item) {
+  const candidates = [...imported, ...fonts].filter((e) => e.filename === item.filename || e.id === item.id);
+  for (const e of candidates) {
+    try {
+      const f = await getFont(e, item.index);
+      if (f.id === item.id) {
+        await choose(e, item.index);
+        return;
+      }
+    } catch {}
+  }
+  modal(
+    '定位收藏字体',
+    '<p>请选择 ' +
+      esc(item.filename) +
+      '，将校验文件指纹。</p><input id="favoriteFile" type="file"><button id="unstar" class="link">移除收藏</button>',
+  );
+  click('unstar', () => storeFavorite(item, true));
+  $('favoriteFile').onchange = async () => {
+    const blob = $('favoriteFile').files[0];
+    if (!blob) return;
+    const e = { name: item.name, filename: item.filename, type: '已定位', blob };
+    const f = await getFont(e, item.index);
+    if (f.id !== item.id) throw Error('文件与收藏的字体不一致');
+    imported.unshift(e);
+    $('modal').close();
+    await choose(e, item.index);
+  };
+}
+click('issues', () => {
+  highlighting = !highlighting;
+  $('issues').classList.toggle('active', highlighting);
+  $('issues').setAttribute('aria-pressed', String(highlighting));
+  if (highlighting) draw();
+  else refresh();
+});
+// 三行共用 em 比例，展示字面、倾斜和间距的差异。
+async function fitPreview(fit) {
+  const area = document.createElement('div');
+  area.id = 'fitPreview';
+  const sample = [...$('sample').value]
+    .filter((c) => fit.chars.includes(c))
+    .slice(0, 8)
+    .join('');
+  const text = [...sample].length >= 3 ? sample : [...fit.chars].slice(0, 7).join('');
+  const data = await Promise.all(
+    [
+      ['当前', font, params],
+      ['建议', font, { ...params, ...fit.values }],
+      ['参考', ref, def()],
+    ].map(async ([label, f, design]) => {
+      const q = f === font ? query(design) : { id: f.id, index: f.index, params: design };
+      const [map, gaps] = await Promise.all([api('preview', { ...q, text }), readGaps(f, design, text)]);
+      let last = '',
+        x = 0,
+        paths = '';
+      for (const c of text) {
+        const g = map[c];
+        if (!g) continue;
+        if (last) x += pairGap(last, c, design, gaps, f.upm);
+        paths += '<path d="' + path(g) + '" transform="translate(' + x + ' 0) scale(1 -1)"/>';
+        x += g.advance;
+        last = c;
+      }
+      return { label, u: f.upm, w: x / f.upm, paths };
+    }),
+  );
+  const width = Math.max(4, ...data.map((r) => r.w)) + 0.5;
+  for (const r of data) {
+    const row = document.createElement('div');
+    row.innerHTML =
+      '<span>' +
+      r.label +
+      '</span><svg preserveAspectRatio="xMinYMid meet" viewBox="' +
+      [-0.2 * r.u, -1.05 * r.u, width * r.u, 1.38 * r.u].join(' ') +
+      '">' +
+      r.paths +
+      '</svg>';
+    area.append(row);
+  }
+  return area;
+}
+function proofScenes(box, face, text, map) {
+  const nav = document.createElement('div'),
+    scene = document.createElement('div');
+  nav.className = 'seg proofTabs';
+  scene.id = 'proofScene';
+  scene.hidden = true;
+  const size = document.createElement('label');
+  size.className = 'row sceneSize';
+  size.hidden = true;
+  size.innerHTML =
+    '<span>字号</span><input aria-label="场景字号" type="range" min="12" max="120"><output></output>';
+  const slider = size.querySelector('input');
+  slider.oninput = () => {
+    scene.querySelector('strong').style.fontSize = slider.value + 'px';
+    size.querySelector('output').value = slider.value + ' px';
+  };
+  box.before(nav, size, scene);
+  const scenes = ['多字号', '网页', '海报', '手机', '代码'];
+  const demos = [
+    '',
+    '<small>JOURNAL   /   01</small><strong></strong><p></p><span>阅读文章 ↗</span>',
+    '<small>TYPE   /   EXHIBITION</small><strong></strong><small>01 — 24 &nbsp; OPEN STUDIO</small>',
+    '<small>09:41 &nbsp; •••</small><strong></strong><p></p><p></p>',
+    '<small>01 &nbsp; // Preview</small><strong></strong><p></p>',
+  ];
+  for (const [i, name] of scenes.entries()) {
+    const b = document.createElement('button');
+    b.textContent = name;
+    nav.append(b);
+    b.onclick = () => {
+      for (const btn of nav.children) btn.classList.toggle('on', btn === b);
+      box.hidden = !!i;
+      scene.hidden = size.hidden = !i;
+      if (!i) return;
+      scene.className = 'scene' + i;
+      scene.innerHTML = demos[i];
+      slider.value = [0, 44, 76, 28, 20][i];
+      slider.oninput();
+      for (const el of scene.querySelectorAll('strong,p')) {
+        el.style.fontFamily = face.family;
+        el.textContent = el.tagName === 'STRONG' ? text : i === 4 ? 'const type = 42;' : text + '   ' + text;
+        if (i === 4 && el.tagName === 'P')
+          el.textContent = [...el.textContent].map((c) => (map[c] || /\s/.test(c) ? c : '□')).join('');
+      }
+    };
+  }
+  nav.firstChild.classList.add('on');
+}
 connect();

@@ -63,6 +63,28 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=GlyphBend={}", res.display());
     }
 
+    // 原生窗口是可选项，缺少 .NET 编译器时仍能使用独立浏览器。
+    println!("cargo:rerun-if-changed=tools/Window.cs");
+    let window = out.join("Window.exe");
+    let compiler = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default())
+        .join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+    if compiler.is_file() && std::env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
+        let status = Command::new(compiler)
+            .args([
+                "/nologo",
+                "/target:winexe",
+                "/platform:x64",
+                "/codepage:65001",
+                r"/win32icon:assets\glyphbend.ico",
+            ])
+            .arg(format!("/out:{}", window.display()))
+            .arg(r"tools\Window.cs")
+            .status()
+            .unwrap();
+        assert!(status.success(), "Cannot compile native WebView2 host");
+    } else {
+        std::fs::write(window, []).unwrap();
+    }
     println!("cargo:rerun-if-changed=target/codec.pyz");
     println!("cargo:rerun-if-changed=tools/bridge.py");
     let dest = out.join("codec.pyz");

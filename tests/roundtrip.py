@@ -9,7 +9,7 @@ import os
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
 
-exe = Path('target/release/GlyphBend.exe').resolve()
+exe = Path(os.getenv('GB_EXE','target/release/GlyphBend.exe')).resolve()
 def run(*args, ok=True):
     p = subprocess.run([exe,*args], capture_output=True)
     assert (p.returncode == 0) == ok, (args, p.stderr.decode("utf-8","replace"))
