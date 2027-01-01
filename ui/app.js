@@ -353,7 +353,6 @@ function activate(f, r, doc) {
   sel = doc.choice || 'F';
   chosen = null;
   page = 0;
-  zoom = doc.zoom || 1;
   $('sample').value = doc.text ?? 'Forma';
   $('scene').selectedIndex = doc.scene || 0;
   $('title').value = doc.name;
@@ -374,7 +373,7 @@ function activate(f, r, doc) {
   html('face', font.faces.map((n, i) => '<option value="' + i + '">' + esc(n) + '</option>').join(''));
   $('face').value = font.index;
   library();
-  setMode(0);
+  setMode(0, doc.zoom ?? 1);
   record(true);
 }
 $('face').onchange = () =>
@@ -890,13 +889,13 @@ click('svg', () => {
   if (!snapshot || busyPreview || !confirm('确认有权导出当前字形的轮廓？缺失字符会跳过。')) return;
   download(snapshot, project().name + '.svg');
 });
-function setMode(i) {
+function setMode(i, initialZoom = 1) {
   $('controls').scrollTop = 0;
   if (!font) return;
   if (i === 1 && !glyphs[sel]) sel = [...$('sample').value].find((c) => glyphs[c]) || sel;
   mode = i;
   chosen = null;
-  zoom = 1;
+  zoom = initialZoom;
   pan = [0, 0];
   switchOn('modes', i);
   $('compare').disabled = mode === 1;

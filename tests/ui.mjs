@@ -106,7 +106,7 @@ try {
   }
   async function ready() {
     for (let i = 0; i < 100; i++) {
-      if (await ev("!!document.querySelector('#paper path') && !busyPreview && !queued")) return;
+      if (await ev("!!document.querySelector('#paper path') && !paintTimer && !busyPreview && !queued")) return;
       await wait(40);
     }
     throw Error(
@@ -161,10 +161,14 @@ try {
   await ev('undo(-1);setMode(0)');
   await wait(130);
   assert(await ev('Object.keys(params.edits).length===0'));
-  let saved = await ev('JSON.stringify(project())');
+  await ev("$('larger').click()");
+  const saved = await ev('JSON.stringify(project())');
+  assert.equal(JSON.parse(saved).zoom, 1.2);
   await ev('params.width=120;record(true);restore(JSON.parse(' + JSON.stringify(saved) + '))');
-  await wait(200);
+  await ready();
   assert.equal(await ev('params.width'), 83);
+  assert.equal(await ev("$('fit').textContent"), '120%');
+  assert.equal(await ev("$('dirty').hidden"), true);
   await ev("$('discover').click();$('scanSystem').checked=false;$('scan').click()");
   await wait(650);
   assert(await ev("document.querySelectorAll('.result').length>0"));
@@ -210,6 +214,23 @@ try {
   await ev("$('export').click()");
   await wait(150);
   await shot('export');
+  await ev("$('modal').close()");
+  const examples = process.env.GB_EXAMPLES || 'examples';
+  for (const name of ['InkMotion', 'Editorial', 'MonoGrid']) {
+    const file = name + '.gbend';
+    const source = await fs.readFile(path.join(examples, file), 'utf8');
+    const expected = JSON.parse(source);
+    await ev(`receive(new File([${JSON.stringify(source)}], '${file}'))`);
+    await ready();
+    const actual = await ev('project()');
+    assert.equal(actual.source.id, expected.source.id);
+    for (const key of ['name', 'text', 'choice', 'dark', 'zoom'])
+      assert.equal(actual[key], expected[key]);
+    for (const [key, value] of Object.entries(expected.params))
+      assert.deepEqual(actual.params[key], value);
+    assert.equal(await ev("$('dirty').hidden && !$('modal').open"), true);
+    console.log(file, 'restored');
+  }
   assert.deepEqual(errors, []);
   console.log('UI checks passed');
 } finally {
