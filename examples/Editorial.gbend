@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "name": "GB Editorial",
+  "source": {
+    "id": "177ff6c0f14e5550a3c624247cd1189611d4eb65d000b14944c63d967958abbb",
+    "index": 0,
+    "filename": "Fraunces.ttf",
+    "name": "Fraunces"
+  },
+  "reference": null,
+  "params": {
+    "width": 94,
+    "slant": -4,
+    "axes": {
+      "wght": 680,
+      "opsz": 80,
+      "SOFT": 42
+    },
+    "tracking": 10
+  },
+  "text": "Forma",
+  "choice": "F",
+  "zoom": 1,
+  "scene": 0,
+  "dark": false
+}

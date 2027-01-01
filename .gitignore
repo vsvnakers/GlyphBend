@@ -1,0 +1,6 @@
+/target/
+/out/
+/test-results/
+*.gbend
+*.log
+!examples/*.gbend
